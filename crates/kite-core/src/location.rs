@@ -88,7 +88,8 @@ struct Client {
 
 impl Client {
     async fn start(exact: bool) -> Result<Self, zbus::Error> {
-        let connection = kite_bus::system().await?;
+        // (The desktop may ask the user before it says yes to `Start`.)
+        let connection = kite_bus::connect(kite_bus::Bus::System, |builder| builder.method_timeout(std::time::Duration::from_secs(5 * 60))).await?;
         let manager = Proxy::new(&connection, SERVICE, "/org/freedesktop/GeoClue2/Manager", "org.freedesktop.GeoClue2.Manager").await?;
         let path: OwnedObjectPath = manager.call("GetClient", &()).await?;
         let client = Proxy::new(&connection, SERVICE, path.clone(), "org.freedesktop.GeoClue2.Client").await?;

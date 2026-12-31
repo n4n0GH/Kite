@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "sourcepretty.js" as Pretty
+import "plaintext.js" as PlainText
 
 // The network list of kweb's developer tools (KwebDevTools.qml): what the page asks
 // the network for, when, and what came back.
@@ -214,11 +215,13 @@ FocusScope {
         else if (!r.done) waiting = true
         if (reqs.count > 5000) {
             // (The oldest 500 go: the first rows, or in a sorted list those with the lowest numbers.)
-            if (sortBy === "") { reqs.remove(0, 500); selected = selected >= 500 ? selected - 500 : -1 }
+            const gone = o => { if (o.blocked) blockedCount--; else if (inPage(o.url)) inPageCount-- }
+            if (sortBy === "") { for (let i = 0; i < 500; i++) gone(reqs.get(i)); reqs.remove(0, 500); selected = selected >= 500 ? selected - 500 : -1 }
             else {
                 const cut = serial - 4500
                 for (let i = reqs.count - 1; i >= 0; i--) {
                     if (reqs.get(i).n > cut) continue
+                    gone(reqs.get(i))
                     reqs.remove(i)
                     if (selected === i) selected = -1
                     else if (selected > i) selected--
@@ -337,11 +340,27 @@ FocusScope {
             }
             if (net.navStarted === 0) net.navStarted = now
             net.lastStarted = now
+            net.untold = false
             net.add({url: url, method: method, kind: kind, main: main, blocked: blocked, at: now - net.navStarted})
         }
         function onNetworkEvent(event) { net.reported(event) }
         function onLoadFinished(u) { settle.restart() }
     }
+    // Back to a page that was kept: nothing is requested for it. Its list is what its timings
+    // still tell, as when the tools are opened on a page.
+    Connections {
+        target: net.dev
+        function onSaid(m) {
+            if (m.ev !== "shown") return
+            if (!net.preserve) net.clear()
+            net.doc++
+            net.navStarted = 0
+            net.untold = !net.preserve
+            settle.restart()
+        }
+    }
+    // The page was there before anything was heard of its requests.
+    property bool untold: true
     // The page's timings are asked for while the list is looked at and requests are
     // still without one, and once a load has ended.
     Timer { id: settle; interval: 400; onTriggered: net.readTimings() }
@@ -361,7 +380,8 @@ FocusScope {
             if (p.nav) { dclAt = p.nav.dcl || 0; loadAt = p.nav.load || 0 }
             // The tools were opened on a page that had loaded: its requests as the
             // timings have them.
-            if (reqs.count === 0 && serial === 0) {
+            if (reqs.count === 0 && untold) {
+                untold = false
                 const list = p.res.slice().sort((a, b) => a.s - b.s)
                 if (p.nav) list.unshift(p.nav)
                 for (const e of list) add(Object.assign({url: e.u, kind: e === p.nav ? "document" : kindOf(e.it), main: e === p.nav, early: true}, timed(e)))
@@ -414,7 +434,18 @@ FocusScope {
     }
     // ---- the chosen request ----
     readonly property var chosen: { const _ = rev; return selected >= 0 && selected < reqs.count ? reqs.get(selected) : null }
-    onSelectedChanged: { rev++; content = null; contentFor = ""; loadContent() }
+    // (By its own number: its row changes as others come and go, and that is no reason to begin
+    // again with what is shown of it.)
+    property int chosenN: -1
+    onSelectedChanged: {
+        const n = selected >= 0 && selected < reqs.count ? reqs.get(selected).n : -1
+        rev++
+        if (n >= 0 && n === chosenN) return
+        chosenN = n
+        content = null
+        contentFor = ""
+        loadContent()
+    }
     onTabChanged: loadContent()
     // What the answer held is asked for when the preview or the response is looked at.
     function loadContent() {
@@ -424,10 +455,6 @@ FocusScope {
         content = page.networkContent(r.cnid)
     }
     function parsed(text, otherwise) { try { return text ? JSON.parse(text) : otherwise } catch (e) { return otherwise } }
-    function headerOf(r, name) {
-        for (const h of parsed(r.resHeaders, [])) if (h[0].toLowerCase() === name) return h[1]
-        return ""
-    }
     // The steps of a request, each from when to when (milliseconds from its start):
     // by the engine's network code where it told, else by the page's timing.
     readonly property var stepColors: ({queued: "#9e9e9e", dns: "#009688", connect: "#ff9800", tls: "#9c27b0", waiting: "#4caf50", receiving: "#2196f3", whole: "#78909c"})
@@ -710,15 +737,16 @@ FocusScope {
     // (one value a line) as a list. undefined where it isn't JSON.
     function jsonOf(text) {
         const t = String(text).replace(/^\)\]\}'[^\n]*\n/, "")
-        try { return JSON.parse(t) } catch (e) {}
+        try { return Pretty.jsonRead(t) } catch (e) {}
         const lines = t.split("\n").filter(l => l.trim() !== "")
-        if (lines.length > 1) { try { return lines.map(l => JSON.parse(l)) } catch (e) {} }
+        if (lines.length > 1) { try { return lines.map(l => Pretty.jsonRead(l)) } catch (e) {} }
         return undefined
     }
     // The text laid out for its kind.
     function laidOutText(kind, text) {
         try {
-            if (kind === "json") { const v = jsonOf(text); if (v !== undefined) return JSON.stringify(v, null, 2) }
+            // (Its text, not what is read from it: long numbers and the order of keys stay.)
+            if (kind === "json" && jsonOf(text) !== undefined) return Pretty.json(text)
             if (kind === "doc") return Pretty.markup(text, false)
             if (kind === "xml" || kind === "svg") return Pretty.markup(text, true)
             if (kind === "sheet") return Pretty.sheet(text)
@@ -734,7 +762,6 @@ FocusScope {
     // The response laid out: on by itself where it came minified (or as JSON on one
     // line), until switched.
     property bool answerPretty: false
-    property bool answerPrettyChosen: false
     // (What is shown is made when the content comes and when "Pretty print" is
     // switched, not by bindings: one of those was left stale.)
     property string answerText: ""
@@ -752,7 +779,6 @@ FocusScope {
     property var jsonAt: ({})
     onContentChanged: {
         const c = content, kind = textKindOf(c)
-        answerPrettyChosen = false
         answerPretty = !!(c && c.known && c.text !== undefined && kind !== "" && kind !== "form"
                           && (Pretty.looksMinified(c.text) || (c.text.length > 120 && c.text.trim().indexOf("\n") < 0)))
         json = kind === "json" ? jsonOf(c.text) : undefined
@@ -794,6 +820,8 @@ FocusScope {
     // A value in short: a string quoted, an object or list by what it starts with.
     function jsonShort(v, room) {
         if (v === null) return "null"
+        const number = Pretty.jsonNumber(v)
+        if (number !== null) return number
         if (typeof v === "string") return JSON.stringify(v.length > room ? v.substring(0, room) + "…" : v)
         if (typeof v !== "object") return String(v)
         const list = Array.isArray(v)
@@ -820,7 +848,7 @@ FocusScope {
             const open = object && kids > 0 && !!jsonOpen[path]
             at[path] = v
             out.push({depth: depth, key: key, index: inList, path: path, kids: kids, open: open,
-                      type: v === null ? "null" : list ? "array" : typeof v,
+                      type: v === null ? "null" : list ? "array" : Pretty.jsonNumber(v) !== null ? "number" : typeof v,
                       text: !object ? jsonShort(v, 4000) : open ? (list ? "Array(" + kids + ")" : "Object") : (list ? "(" + kids + ") " : "") + jsonShort(v, 120)})
             if (!open) return
             const keys = keysOf(v)
@@ -846,6 +874,8 @@ FocusScope {
                                                     : "The cache gave the answer while it was still receiving it: its content was not handed over."
         if (!c || !c.known) return "What came back is no longer kept (the tools keep the latest answers, up to 96 MiB)."
         if (c.length === 0) return "The answer has no content."
+        if (/^image\//i.test(c.type || "") && c.base64 === undefined && c.text === undefined)
+            return "The picture is larger than what the tools keep of one answer."
         return ""
     }
 
@@ -1145,7 +1175,8 @@ FocusScope {
                             anchors.bottomMargin: Kirigami.Units.smallSpacing
                             font: Kirigami.Theme.smallFont
                             opacity: 0.7
-                            text: preview.picture ? shownPicture.implicitWidth + " × " + shownPicture.implicitHeight + " · " + net.bytes(preview.c.length) + " · " + String(preview.c.type).split(";")[0] : ""
+                            textFormat: Text.PlainText
+                            text: preview.picture ? (preview.c.kept < preview.c.length ? "Only its first " + net.bytes(preview.c.kept) + " were kept · " : "") + shownPicture.implicitWidth + " × " + shownPicture.implicitHeight + " · " + net.bytes(preview.c.length) + " · " + String(preview.c.type).split(";")[0] : ""
                         }
                         // JSON as a tree.
                         ColumnLayout {
@@ -1185,7 +1216,7 @@ FocusScope {
                                     icon.name: "edit-copy"
                                     text: "Copy the JSON, laid out"
                                     display: QQC2.AbstractButton.IconOnly
-                                    onClicked: Browser.copyText(JSON.stringify(net.json, null, 2))
+                                    onClicked: Browser.copyText(net.laidOutText("json", net.content.text))
                                     QQC2.ToolTip.text: text
                                     QQC2.ToolTip.visible: hovered
                                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -1290,7 +1321,7 @@ FocusScope {
                             icon.name: "view-preview"
                             text: "Nothing to preview"
                             explanation: net.contentNote !== "" ? net.contentNote
-                                         : preview.c && preview.c.known ? "Neither text nor a picture: " + (preview.c.type || "no content type") + ", " + net.bytes(preview.c.length) + "." : ""
+                                         : preview.c && preview.c.known ? "Neither text nor a picture: " + PlainText.plain(preview.c.type || "no content type") + ", " + net.bytes(preview.c.length) + "." : ""
                         }
                         QQC2.Menu {
                             id: valueMenu
@@ -1300,7 +1331,7 @@ FocusScope {
                                 icon.name: "edit-copy"
                                 onTriggered: {
                                     const v = net.jsonAt[valueMenu.path]
-                                    Browser.copyText(typeof v === "string" ? v : JSON.stringify(v, null, 2))
+                                    Browser.copyText(typeof v === "string" && Pretty.jsonNumber(v) === null ? v : Pretty.jsonWrite(v))
                                 }
                             }
                             QQC2.MenuItem { text: "Copy Path"; icon.name: "edit-copy"; onTriggered: Browser.copyText(valueMenu.path) }
@@ -1325,13 +1356,14 @@ FocusScope {
                                     elide: Text.ElideRight
                                     font: Kirigami.Theme.smallFont
                                     opacity: 0.75
+                                    textFormat: Text.PlainText
                                     text: answer.texty ? net.kindTitle(net.textKind) + " · " + net.bytes(answer.c.length) + (String(answer.c.type || "") !== "" ? " · " + String(answer.c.type).split(";")[0] : "") : ""
                                 }
                                 QQC2.CheckBox {
                                     text: "Pretty print"
                                     visible: net.textKind !== "" && net.textKind !== "form"
                                     checked: net.answerPretty
-                                    onToggled: { net.answerPretty = checked; net.answerPrettyChosen = true }
+                                    onToggled: net.answerPretty = checked
                                     QQC2.ToolTip.text: "Laid out a statement, element or value a line, indented (on by itself for what came minified)"
                                     QQC2.ToolTip.visible: hovered
                                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -1474,6 +1506,6 @@ FocusScope {
         id: menu
         property string url: ""
         QQC2.MenuItem { text: "Copy Address"; icon.name: "edit-copy"; onTriggered: Browser.copyText(menu.url) }
-        QQC2.MenuItem { text: "Open in a New Tab"; icon.name: "tab-new"; enabled: /^https?:/i.test(menu.url); onTriggered: net.dev.wt.window.openTab(menu.url, {background: true}) }
+        QQC2.MenuItem { text: "Open in a New Tab"; icon.name: "tab-new"; enabled: /^https?:/i.test(menu.url); onTriggered: net.dev.wt.window.openTab(menu.url, {background: true, openerTabId: net.dev.wt.tabId, container: net.dev.wt.container}) }
     }
 }

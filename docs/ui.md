@@ -12,7 +12,8 @@ All paths are under `crates/kite/qml/`, except for plugins. QML files are compil
 | Extensions | `AddonsWindow.qml` | `Main.showAddons` |
 | Library (history, bookmarks and downloads) | `LibraryWindow.qml` | `Main.showLibrary(page)` |
 | Page Info (a tab's page: what it is made of, its pictures and media, all its site's permissions, its connection and what Kite keeps of the site), laid out like the Library | `PageInfoWindow.qml` | `Main.showPageInfo(tab, section)` |
-| Media saver, never shown: a view of the page's profile that fetches what Page Info's Media list is asked to save (`mediafile.js` names the files) | `MediaSaver.qml` | `Main.saveMedia(profile, items)` |
+| Media saver, never shown: a QtWebEngine view of the page's profile (for a page shown by kweb, of the profile such a tab would have there) that fetches what Page Info's Media list is asked to save (`mediafile.js` names the files) | `MediaSaver.qml` | `Main.saveMedia(profile, items)` |
+| Blocked requests of a site, from the blocker's menu | `BlockedRequestsWindow.qml` | `LocationBar.qml` |
 | JavaScript popups | `PopupWindow.qml` | `Main.qml` (`openPopup`), from `WebTab.onNewWindowRequested`: it stays when that tab is closed (`kwebt/popupkeep.py`) |
 | Extension options | `ExtensionOptionsDialog.qml` | `Main` |
 | Extension login flow | `AuthFlow.qml` | `Main` |
@@ -83,7 +84,8 @@ Away from the tab bar, or outside the window, it gives the tab a window of its o
 `moveTabsToNewWindow`): the new window opens the page again, since a view can't change windows.
 
 Each `WebTab.qml` holds the page's own overlays: the certificate warning, permission prompts,
-`AutofillPopup.qml`. Plugins put theirs in its `pageArea` (Reader View's controls).
+`AutofillPopup.qml`, the bars that offer Widevine and a speech model (`WidevineBar.qml`,
+`SpeechModelBar.qml`). Plugins put theirs in its `pageArea` (Reader View's controls).
 
 ## Menus
 
@@ -117,7 +119,7 @@ separately**. A new command needs adding to each one where it belongs.
 | Key icon: saved logins | `keyMenu` |
 | Shield icon: content blocker | `shieldMenu` |
 | Star: add or edit a bookmark | `bookmarkPopup` |
-| Private window icon, reader view and picture-in-picture buttons | In the same file |
+| "kweb" (which engine shows the tab), camera and microphone in use, Site Settings, plugins' buttons, private window icon | In the same file |
 
 ## Command bars
 
@@ -142,6 +144,8 @@ settings it may not change, and plugins it may not switch, aren't listed.
 | Find in page | `FindBar.qml` |
 | Reader view controls | `plugins/reader-view/ReaderViewControls.qml` |
 | Form and password suggestions | `AutofillPopup.qml` |
+| A tab's page when kweb shows it | `KwebPage.qml` |
+| kweb's developer tools | `KwebDevTools.qml`, with a `KwebDev….qml` for each of its parts |
 
 ## Dialogs
 
@@ -151,6 +155,12 @@ settings it may not change, and plugins it may not switch, aren't listed.
 | An extension asking for permissions | `PermissionDialog.qml` |
 | HTTP and proxy login | `AuthDialog.qml` |
 | Master password | `MasterPasswordDialog.qml` |
+| The parent password (parental controls) | `ParentPasswordDialog.qml` |
+| The last crash's report | `CrashReportDialog.qml` |
+| Block Element, a panel over the page | `ElementPicker.qml` |
+| Before Widevine is downloaded | `WidevineDialog.qml` |
+| A page's file input | `PageFileDialog.qml` |
+| `alert`, `confirm` and `prompt` of a page kweb shows; its date and time inputs | `KwebDialog.qml`; `KwebPicker.qml` |
 | Save, rename and manage sessions, name one for tabs sent to it | `SessionDialogs.qml` |
 | Customize Toolbar | `CustomizeToolbarDialog.qml` |
 | Where to save a page, a tab's file, a download or a medium of Page Info's list | `SaveDialog.qml`, one made for each question by `Main.askSaveAs` (asked again, a dialog proposes the last file picked where dialogs come from the desktop portal, as in the Flatpak) |
@@ -161,7 +171,7 @@ settings it may not change, and plugins it may not switch, aren't listed.
 
 The list is `pages` in `PreferencesWindow.qml`, and each page is a `Component` in that file:
 
-General, Appearance, Tabs, Browsing, Search Engines, Privacy, Passwords, Content Blocking, Downloads, Site
+General, Appearance, Tabs, Browsing, Web Engine, Search Engines, Privacy, Passwords, Content Blocking, Downloads, Site
 Settings, Plugins & Extensions, Shortcuts, and Parental Controls (its own file, `ParentalPage.qml`;
 see [parental-controls.md](parental-controls.md)). In a child's profile that may not change
 settings, only Appearance, Tabs, Site Settings, Shortcuts and Parental Controls can be used, and
@@ -207,6 +217,10 @@ files of their own:
 |---|---|
 | Tab icon | `TabIcon.qml` |
 | The × on tabs | `CloseButton.qml` |
+| What small question windows have in common (as high as their text, Esc is "no") | `QuestionWindow.qml` |
+| A tool button whose icon stays readable while pressed | `KiteToolButton.qml` |
+| The keys held at a click (Ctrl for a new tab) | `ClickKeys.qml` |
+| The purple of private windows on an item | `PrivateColors.qml` |
 | The items the toolbar can show | `ToolbarItems.qml` |
 | Tab tree and group logic (tested with node) | `tabtree.js` |
 | The start-up screen of a crashed tab or a page that could not be loaded, with its prompt and Zork I | `PostScreen.qml`; its words in `postscreen.js` (tested with node); the logo in letters in `postlogo.js`, written by `postlogo.py` |

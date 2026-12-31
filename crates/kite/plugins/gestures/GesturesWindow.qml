@@ -55,6 +55,9 @@ Item {
             root.tracker = Strokes.tracker(x, y)
             root.points = [Qt.point(x, y)]
             root.stroke = ""
+            // (The press is held back from the page, so it doesn't make its half of a split
+            // view the active one, whose tab the action is for.)
+            root.win.activatePaneAt(x, y)
         }
         function onGestureMoved(x, y) {
             if (!root.tracker) return

@@ -30,7 +30,7 @@ pub struct Peer {
     /// Where a page can have a hand in what a transceiver sends (true) or receives.
     gates: HashMap<(u32, bool), Arc<Gate>>,
     plan: Option<Plan>,
-    early: Vec<String>,
+    early: Vec<(String, String)>,
     channels: u32,
 }
 
@@ -74,8 +74,8 @@ impl Peer {
                 .map_err(|e| Trouble::Invalid(e.to_string()))?;
             self.desk.connect(connection.clone());
             self.connection = Some(connection);
-            for candidate in std::mem::take(&mut self.early) {
-                self.order(Order::Candidate(candidate, None));
+            for (of, text) in std::mem::take(&mut self.early) {
+                self.order(Order::Candidate { of, text, shown: None });
             }
         }
         Ok(())
@@ -109,10 +109,14 @@ impl Peer {
 
     /// One of the other side's ways to it.
     pub fn add_candidate(&mut self, candidate: String) {
+        // (It says whose it is, or belongs to what the other side said last.)
+        let mut words = candidate.split_ascii_whitespace();
+        let named = words.by_ref().find(|word| *word == "ufrag").and_then(|_| words.next());
+        let of = named.or(self.negotiator.remote_secrets().first().copied()).unwrap_or_default().to_owned();
         if self.connection.is_some() {
-            self.order(Order::Candidate(candidate, None));
+            self.order(Order::Candidate { of, text: candidate, shown: None });
         } else {
-            self.early.push(candidate);
+            self.early.push((of, candidate));
         }
     }
 
@@ -211,6 +215,11 @@ impl Peer {
         self.tracks.remove(&id);
         if let Some((_, feed)) = self.received.remove(&id) {
             feed.end();
+        }
+        for sends in [true, false] {
+            if let Some(gate) = self.gates.remove(&(id, sends)) {
+                gate.set(None);
+            }
         }
     }
 

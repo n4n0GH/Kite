@@ -121,13 +121,6 @@ impl Subscription {
         self.is_over() && !self.revoked && self.visited > self.last_push
     }
 
-    /// The site may show notifications again, or still.
-    pub fn allowed(&mut self) {
-        if !self.is_over() {
-            self.silent_left = MOST_SILENT;
-        }
-    }
-
     /// Whether this message was here before; if not, it is known from now on. (One without
     /// a name is always new.)
     pub fn knows(&mut self, message: &str) -> bool {
@@ -194,8 +187,6 @@ mod tests {
         }
         assert!(subscription.is_over());
         assert!(!subscription.may_begin_anew());
-        subscription.allowed();
-        assert!(subscription.is_over(), "what is over stays over");
         subscription.visited = NOW + 1000;
         assert!(subscription.may_begin_anew());
     }

@@ -5767,7 +5767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,313 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -6043,12 +6043,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    PRIVATE_WEBVIEWS.read(|set| set.is_some_and(|set| set.contains(&webview)))
 +}
 +
-+/// A webview is gone.
-+pub fn forget_private_webview(webview: WebViewId) {
-+    if is_private_webview(webview) {
-+        PRIVATE_WEBVIEWS.change(|set| {
-+            set.remove(&webview);
-+        });
++/// Webviews that have been closed, and when.
++static CLOSED: std::sync::Mutex<Vec<(std::time::Instant, WebViewId)>> =
++    std::sync::Mutex::new(Vec::new());
++
++/// A webview is being closed. What it was (private, in a container) is known for a while yet:
++/// its pages may still be writing something, which would go into the user's own storage.
++pub fn webview_closed(webview: WebViewId) {
++    let gone: Vec<WebViewId> = {
++        let mut closed = CLOSED.lock().unwrap_or_else(|e| e.into_inner());
++        let (gone, still): (Vec<_>, Vec<_>) = closed
++            .drain(..)
++            .partition(|(when, _)| when.elapsed().as_secs() >= 60);
++        *closed = still;
++        closed.push((std::time::Instant::now(), webview));
++        gone.into_iter().map(|(_, webview)| webview).collect()
++    };
++    if gone.iter().any(|webview| is_private_webview(*webview)) {
++        PRIVATE_WEBVIEWS.change(|set| set.retain(|webview| !gone.contains(webview)));
++    }
++    if gone.iter().any(|webview| container_of_webview(*webview).is_some()) {
++        CONTAINER_WEBVIEWS.change(|views| views.retain(|webview, _| !gone.contains(webview)));
 +    }
 +}
 +
@@ -6065,14 +6080,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +
 +pub fn container_of_webview(webview: WebViewId) -> Option<String> {
 +    CONTAINER_WEBVIEWS.read(|views| views?.get(&webview).cloned())
-+}
-+
-+pub fn forget_container_webview(webview: WebViewId) {
-+    if container_of_webview(webview).is_some() {
-+        CONTAINER_WEBVIEWS.change(|views| {
-+            views.remove(&webview);
-+        });
-+    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/theirs.rs b/servo-net-traits/theirs.rs
 --- a/servo-net-traits/theirs.rs

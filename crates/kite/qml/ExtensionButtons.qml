@@ -71,7 +71,7 @@ RowLayout {
             picture: !!ext.icon
             display: QQC2.AbstractButton.IconOnly
             text: ext.title || ""
-            QQC2.ToolTip.text: PlainText.plain(ext.title || "")
+            QQC2.ToolTip.text: PlainText.tipText(ext.title || "")
             QQC2.ToolTip.visible: hovered && !popupOpen
             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             onClicked: root.trigger(ext, btn)
@@ -165,12 +165,12 @@ RowLayout {
                         visible: !!pluginRow.modelData.settingsPage
                         icon.name: "configure"
                         display: QQC2.AbstractButton.IconOnly
-                        text: "Configure " + pluginRow.modelData.name
+                        text: PlainText.buttonText("Configure " + pluginRow.modelData.name)
                         onClicked: {
                             panel.close()
                             root.win.app.showPluginSettings(pluginRow.modelData)
                         }
-                        QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        QQC2.ToolTip.text: PlainText.tipText("Configure " + pluginRow.modelData.name); QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
                 }
             }

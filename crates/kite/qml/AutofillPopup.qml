@@ -124,6 +124,7 @@ QQC2.Popup {
                         QQC2.Label {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
+                            textFormat: Text.PlainText
                             text: row.modelData.generate ? "Use a strong password" : row.modelData.label
                             color: row.ink
                             font.weight: Font.DemiBold
@@ -132,6 +133,7 @@ QQC2.Popup {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             visible: text !== ""
+                            textFormat: Text.PlainText
                             text: row.modelData.generate ? pop.password : row.modelData.detail
                             font.family: row.modelData.generate ? "monospace" : Kirigami.Theme.defaultFont.family
                             color: row.ink

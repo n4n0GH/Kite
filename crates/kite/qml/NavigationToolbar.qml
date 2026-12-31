@@ -120,7 +120,7 @@ QQC2.ToolBar {
     }
     Component {
         id: newTabItem
-        Button { icon.name: "tab-new"; tip: "New Tab"; onClicked: toolbar.win.openTab(toolbar.win.app.newTabUrl(), {background: false}).focusLocationBar() }
+        Button { icon.name: "tab-new"; tip: "New Tab"; onClicked: toolbar.win.newTab() }
     }
     Component {
         id: newWindowItem
@@ -156,7 +156,7 @@ QQC2.ToolBar {
     }
     Component {
         id: sidebarItem
-        Button { icon.name: "view-sidetree"; tip: "Sidebar"; checkable: true; checked: toolbar.win.sidebar !== ""; onClicked: toolbar.win.showSidebar(toolbar.win.sidebar !== "" ? toolbar.win.sidebar : "bookmarks") }
+        Button { icon.name: "view-sidetree"; tip: "Sidebar"; checkable: true; checked: toolbar.win.sidebar !== ""; onClicked: toolbar.win.toggleSidebar(toolbar.win.sidebar !== "" ? toolbar.win.sidebar : "bookmarks") }
     }
     Component {
         id: printItem

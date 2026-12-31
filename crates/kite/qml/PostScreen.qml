@@ -131,7 +131,7 @@ Rectangle {
             out = [[["Copied.", ""]]]
             break
         case "report":
-            if (info.report) tab.window.openTab("file://" + info.report, {background: false})
+            if (info.report) tab.window.openTab(tab.app.fileUrl(info.report), {background: false})
             else out = [[["There is no crash report.", ""]]]
             break
         case "setup": tab.app.showPreferences(); break
@@ -231,7 +231,6 @@ Rectangle {
                     text: "<div style=\"white-space: pre\">" + Post.rich(Logo.ROWS, screen.colours) + "</div>"
                 }
                 Text {
-                    id: headText
                     // (Under the logo it starts at the left; beside it, at the logo's top.)
                     textFormat: Text.RichText
                     font: body.font

@@ -68,10 +68,10 @@ servo-webgpu = "0.9.0"
 kweb-capture = { path = "../kweb-capture" }
 kweb-dictation = { path = "../kweb-dictation" }
 kweb-sound = { path = "../kweb-sound" }
-# (Pages as PDF files, for printing.)
 # (A page process passes on what it logs: `page_process.rs`.)
 env_logger = "0.11"
 kweb-gamepad = { path = "../kweb-gamepad" }
+# (Pages as PDF files, for printing.)
 kweb-print = { path = "../kweb-print" }
 kweb-push = { path = "../kweb-push" }
 kweb-spelling = { path = "../kweb-spelling" }

@@ -61,9 +61,9 @@ pub mod qobject {
         fn forget(self: Pin<&mut Translator>);
 
         /// The languages, as JSON `[{code, name}]` sorted by name, or `error` ("" when
-        /// fine). `offline`: from the copy of the list kept last time.
+        /// fine).
         #[qsignal]
-        fn languages(self: Pin<&mut Translator>, json: QString, offline: bool, error: QString);
+        fn languages(self: Pin<&mut Translator>, json: QString, error: QString);
         /// What `src` → `trg` still needs to download, in bytes (0: ready), or `error`.
         #[qsignal]
         fn prepared(self: Pin<&mut Translator>, src: QString, trg: QString, bytes: f64, error: QString);
@@ -102,10 +102,10 @@ type Thread = CxxQtThread<qobject::Translator>;
 
 /// The list of models: the one of this session; else the copy kept last time, while a
 /// fresh one is fetched behind it (the panel needn't wait for the network); else fetched
-/// now. `true`: offline, no list could be fetched and only the kept copy is there.
-fn catalog(shared: &Arc<Mutex<Option<Arc<Catalog>>>>) -> Result<(Arc<Catalog>, bool), String> {
+/// now.
+fn catalog(shared: &Arc<Mutex<Option<Arc<Catalog>>>>) -> Result<Arc<Catalog>, String> {
     if let Some(c) = shared.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        return Ok((c, false));
+        return Ok(c);
     }
     if let Some(saved) = Catalog::saved() {
         let saved = Arc::new(saved);
@@ -115,19 +115,15 @@ fn catalog(shared: &Arc<Mutex<Option<Arc<Catalog>>>>) -> Result<(Arc<Catalog>, b
             Ok(fresh) => *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(fresh)),
             Err(e) => log::info!("translation models: the list couldn't be fetched, the kept one is used: {e:#}"),
         });
-        return Ok((saved, false));
+        return Ok(saved);
     }
-    match Catalog::fetch() {
-        Ok(c) => {
-            let c = Arc::new(c);
-            *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some(c.clone());
-            Ok((c, false))
-        }
-        Err(e) => {
-            log::info!("translation models: the list couldn't be fetched: {e:#}");
-            Catalog::saved().map(|c| (Arc::new(c), true)).ok_or_else(|| format!("{e:#}"))
-        }
-    }
+    let fetched = Catalog::fetch().map_err(|e| {
+        log::info!("translation models: the list couldn't be fetched: {e:#}");
+        format!("{e:#}")
+    })?;
+    let fetched = Arc::new(fetched);
+    *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some(fetched.clone());
+    Ok(fetched)
 }
 
 fn language_json(codes: Vec<String>) -> String {
@@ -149,15 +145,15 @@ fn work(jobs: mpsc::Receiver<Job>, thread: Thread, shared: Arc<Mutex<Option<Arc<
         };
         match job {
             Job::Languages => {
-                let (json, offline, error) = match catalog(&shared) {
-                    Ok((c, offline)) => (language_json(c.languages()), offline, String::new()),
-                    Err(e) => (String::from("[]"), true, e),
+                let (json, error) = match catalog(&shared) {
+                    Ok(c) => (language_json(c.languages()), String::new()),
+                    Err(e) => (String::from("[]"), e),
                 };
-                let _ = thread.queue(move |o| o.languages(QString::from(&json), offline, QString::from(&error)));
+                let _ = thread.queue(move |o| o.languages(QString::from(&json), QString::from(&error)));
             }
             Job::Prepare(src, trg) => {
                 let answer = match catalog(&shared) {
-                    Ok((c, _)) => c.missing(&src, &trg).map(|m| m.iter().map(|x| x.2).sum::<u64>() as f64).map_err(|e| format!("{e:#}")),
+                    Ok(c) => c.missing(&src, &trg).map(|m| m.iter().map(|x| x.2).sum::<u64>() as f64).map_err(|e| format!("{e:#}")),
                     Err(e) => Err(e),
                 };
                 let (bytes, error) = match answer {
@@ -218,10 +214,7 @@ impl qobject::Translator {
         let downloading = self.downloading.clone();
         std::thread::spawn(move || {
             let mut shown = -1i64;
-            let result = catalog(&shared).and_then(|(c, offline)| {
-                if offline {
-                    return Err("Mozilla's list of models can't be reached".to_owned());
-                }
+            let result = catalog(&shared).and_then(|c| {
                 c.download(&src, &trg, &mut |done, total| {
                     // (Told in whole percents, not for every block.)
                     let percent = (done * 100).checked_div(total).unwrap_or(0) as i64;

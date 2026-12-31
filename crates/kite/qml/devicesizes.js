@@ -1,5 +1,5 @@
 .pragma library
-// The device sizes of kweb's developer tools (KwebDevDeviceBar.qml, WebTab.qml): the
+// The device sizes of kweb's developer tools (KwebDevDevice.qml, WebTab.qml): the
 // devices to choose from, and how a page of a device's size is fitted into the tab.
 // Sizes are the page's CSS pixels (a device's viewport, upright), `dpr` its device
 // pixels to one of them. Tested with node: devicesizes.test.js. (Qt's JavaScript has
@@ -7,17 +7,17 @@
 
 // (`ua`: whose user agent it sends, see userAgent(); `touch`: a touch screen.)
 var DEVICES = [
-    {name: "iPhone SE", w: 375, h: 667, dpr: 2, kind: "phone", ua: "iphone", touch: true},
-    {name: "iPhone 15", w: 393, h: 852, dpr: 3, kind: "phone", ua: "iphone", touch: true},
-    {name: "iPhone 15 Pro Max", w: 430, h: 932, dpr: 3, kind: "phone", ua: "iphone", touch: true},
-    {name: "Pixel 8", w: 412, h: 915, dpr: 2.625, kind: "phone", ua: "android", touch: true},
-    {name: "Galaxy S24", w: 360, h: 780, dpr: 3, kind: "phone", ua: "android", touch: true},
-    {name: "iPad Mini", w: 768, h: 1024, dpr: 2, kind: "tablet", ua: "ipad", touch: true},
-    {name: "iPad Air", w: 820, h: 1180, dpr: 2, kind: "tablet", ua: "ipad", touch: true},
-    {name: "iPad Pro 12.9″", w: 1024, h: 1366, dpr: 2, kind: "tablet", ua: "ipad", touch: true},
-    {name: "Laptop", w: 1366, h: 768, dpr: 1, kind: "computer", ua: "", touch: false},
-    {name: "Laptop, HiDPI", w: 1440, h: 900, dpr: 2, kind: "computer", ua: "", touch: false},
-    {name: "Desktop 1080p", w: 1920, h: 1080, dpr: 1, kind: "computer", ua: "", touch: false},
+    {name: "iPhone SE", w: 375, h: 667, dpr: 2, ua: "iphone", touch: true},
+    {name: "iPhone 15", w: 393, h: 852, dpr: 3, ua: "iphone", touch: true},
+    {name: "iPhone 15 Pro Max", w: 430, h: 932, dpr: 3, ua: "iphone", touch: true},
+    {name: "Pixel 8", w: 412, h: 915, dpr: 2.625, ua: "android", touch: true},
+    {name: "Galaxy S24", w: 360, h: 780, dpr: 3, ua: "android", touch: true},
+    {name: "iPad Mini", w: 768, h: 1024, dpr: 2, ua: "ipad", touch: true},
+    {name: "iPad Air", w: 820, h: 1180, dpr: 2, ua: "ipad", touch: true},
+    {name: "iPad Pro 12.9″", w: 1024, h: 1366, dpr: 2, ua: "ipad", touch: true},
+    {name: "Laptop", w: 1366, h: 768, dpr: 1, ua: "", touch: false},
+    {name: "Laptop, HiDPI", w: 1440, h: 900, dpr: 2, ua: "", touch: false},
+    {name: "Desktop 1080p", w: 1920, h: 1080, dpr: 1, ua: "", touch: false},
 ]
 // The user agents to send: "" is Kite's own.
 var AGENTS = [
@@ -74,13 +74,6 @@ function deviceOf(size) {
         if ((d.w === size.w && d.h === size.h) || (d.w === size.h && d.h === size.w)) return i
     }
     return -1
-}
-// What a size is called: its device's name (and that it is on its side), or "Responsive".
-function nameOf(size) {
-    const i = deviceOf(size)
-    if (i < 0) return "Responsive"
-    const d = DEVICES[i]
-    return d.name + (d.w !== d.h && d.w === size.h && d.w !== size.w ? ", turned" : "")
 }
 function turned(size) { return Object.assign({}, size, {w: size.h, h: size.w}) }
 

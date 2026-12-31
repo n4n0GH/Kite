@@ -108,6 +108,8 @@ pub struct Registry {
     pub extensions: Vec<Extension>,
     /// Extensions that failed to load: (info, error).
     pub broken: Vec<(InstallInfo, String)>,
+    /// Installed ones a temporary one of the same id stands in for: back once it goes.
+    covered: Vec<Extension>,
 }
 
 /// Firefox's rule for an add-on id: a `{GUID}` or an email-like name, at
@@ -153,7 +155,7 @@ pub struct InstallResult {
 impl Registry {
     pub fn open(dir: PathBuf) -> Self {
         let infos: Vec<InstallInfo> = std::fs::read_to_string(dir.join("registry.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let mut r = Registry { dir, extensions: vec![], broken: vec![] };
+        let mut r = Registry { dir, extensions: vec![], broken: vec![], covered: vec![] };
         for mut info in infos {
             // (Granted by a Kite that didn't refuse it yet.)
             info.granted_optional.retain(|g| !super::manifest::REFUSED.contains(&g.as_str()));
@@ -174,7 +176,8 @@ impl Registry {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        let infos: Vec<&InstallInfo> = self.extensions.iter().map(|e| &e.info).chain(self.broken.iter().map(|(i, _)| i)).collect();
+        let kept = self.extensions.iter().chain(&self.covered).map(|e| &e.info).filter(|i| i.source != "temporary");
+        let infos: Vec<&InstallInfo> = kept.chain(self.broken.iter().map(|(i, _)| i)).collect();
         crate::util::write_atomic(&self.dir.join("registry.json"), serde_json::to_string_pretty(&infos)?.as_bytes())?;
         Ok(())
     }
@@ -220,14 +223,21 @@ impl Registry {
         let id = pre.gecko_id.clone().unwrap_or_else(|| fallback_id(&pre.name));
         let dest = self.folder_for(&id)?;
         let staging = self.dir.join(format!(".staging-{}", uuid::Uuid::new_v4()));
-        super::xpi::extract(bytes, &staging)?;
-        let now = crate::util::now_ms();
+        let result = super::xpi::extract(bytes, &staging).and_then(|()| self.install_from(&staging, &dest, id, &pre.version, source, amo_slug));
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&staging);
+        }
+        result
+    }
 
-        let existing = self.extensions.iter().position(|e| e.info.id == id);
+    /// Puts what lies in `staging` in place. Nothing is changed until all that can go wrong
+    /// with the add-on itself has been tried.
+    fn install_from(&mut self, staging: &Path, dest: &Path, id: String, version: &str, source: &str, amo_slug: &str) -> anyhow::Result<InstallResult> {
+        let now = crate::util::now_ms();
+        let existing = self.covered.iter().chain(&self.extensions).find(|e| e.info.id == id);
         let mut info = match existing {
-            Some(i) => {
-                let old = self.extensions.remove(i);
-                let mut info = InstallInfo { updated_at: now, ..old.info };
+            Some(old) => {
+                let mut info = InstallInfo { updated_at: now, ..old.info.clone() };
                 // From somewhere else than the one it replaces: it is that only by the id it
                 // gives itself. It is listed as what it is, and what the user allowed the
                 // other (optional permissions, private windows) isn't this one's.
@@ -239,35 +249,37 @@ impl Registry {
                 }
                 info
             }
-            None => {
-                self.broken.retain(|(i, _)| i.id != id);
-                InstallInfo {
-                    id: id.clone(),
-                    uuid: uuid::Uuid::new_v4().to_string(),
-                    enabled: true,
-                    version: String::new(),
-                    source: source.into(),
-                    amo_slug: amo_slug.into(),
-                    installed_at: now,
-                    updated_at: now,
-                    path: dest.clone(),
-                    granted_optional: vec![],
-                    allow_private: false,
-                }
-            }
+            None => InstallInfo {
+                id: id.clone(),
+                uuid: uuid::Uuid::new_v4().to_string(),
+                enabled: true,
+                version: String::new(),
+                source: source.into(),
+                amo_slug: amo_slug.into(),
+                installed_at: now,
+                updated_at: now,
+                path: dest.into(),
+                granted_optional: vec![],
+                allow_private: false,
+            },
         };
-        if dest.exists() && self.owns(&dest) {
-            std::fs::remove_dir_all(&dest)?;
-        }
-        std::fs::rename(&staging, &dest)?;
-        info.path = dest;
-        info.version = pre.version.clone();
+        let updated = existing.is_some();
+        info.path = staging.into();
+        info.version = version.into();
         if !amo_slug.is_empty() {
             info.amo_slug = amo_slug.into();
             info.source = source.into();
         }
-        let ext = Extension::load(info)?;
-        let result = InstallResult { id: id.clone(), name: ext.manifest.name.clone(), version: ext.manifest.version.clone(), updated: existing.is_some() };
+        let mut ext = Extension::load(info)?;
+        if dest.exists() && self.owns(dest) {
+            std::fs::remove_dir_all(dest)?;
+        }
+        std::fs::rename(staging, dest)?;
+        ext.info.path = dest.into();
+        let result = InstallResult { id: id.clone(), name: ext.manifest.name.clone(), version: ext.manifest.version.clone(), updated };
+        self.broken.retain(|(i, _)| i.id != id);
+        self.covered.retain(|e| e.info.id != id);
+        self.extensions.retain(|e| e.info.id != id);
         self.extensions.push(ext);
         self.save()?;
         Ok(result)
@@ -280,7 +292,6 @@ impl Registry {
         let pre = Manifest::parse(&text, None)?;
         let id = pre.gecko_id.clone().unwrap_or_else(|| fallback_id(&pre.name));
         let uuid = self.get(&id).map(|e| e.info.uuid.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        self.extensions.retain(|e| e.info.id != id);
         let now = crate::util::now_ms();
         let ext = Extension::load(InstallInfo {
             id: id.clone(),
@@ -295,6 +306,12 @@ impl Registry {
             granted_optional: vec![],
             allow_private: false,
         })?;
+        if let Some(i) = self.extensions.iter().position(|e| e.info.id == id) {
+            let old = self.extensions.remove(i);
+            if old.info.source != "temporary" {
+                self.covered.push(old);
+            }
+        }
         let r = InstallResult { id, name: ext.manifest.name.clone(), version: ext.manifest.version.clone(), updated: false };
         self.extensions.push(ext);
         Ok(r)
@@ -305,6 +322,10 @@ impl Registry {
             let e = self.extensions.remove(i);
             if e.info.source != "temporary" && self.owns(&e.info.path) {
                 let _ = std::fs::remove_dir_all(&e.info.path);
+            }
+            if let Some(i) = self.covered.iter().position(|e| e.info.id == id) {
+                let covered = self.covered.remove(i);
+                self.extensions.push(covered);
             }
         } else if let Some(i) = self.broken.iter().position(|(e, _)| e.id == id) {
             let (info, _) = self.broken.remove(i);
@@ -382,7 +403,7 @@ mod tests {
         for bad in ["..", ".", "", "../x@y", "x@", "@", ".x@y", "a/b@c", "x@y/..", "{not-a-guid}", &format!("{}@x", "a".repeat(80))] {
             assert!(!valid_id(bad), "{bad}");
         }
-        let r = Registry { dir: PathBuf::from("/p/extensions"), extensions: vec![], broken: vec![] };
+        let r = Registry { dir: PathBuf::from("/p/extensions"), extensions: vec![], broken: vec![], covered: vec![] };
         assert!(r.owns(Path::new("/p/extensions/x@y")));
         assert!(!r.owns(Path::new("/p/extensions/..")));
         assert!(!r.owns(Path::new("/p/extensions")));
@@ -435,6 +456,7 @@ mod tests {
         assert!(res.updated);
         let e = r.get("t@x").unwrap();
         assert_eq!((e.info.uuid.as_str(), e.info.enabled, e.info.version.as_str()), (uuid.as_str(), false, "2.0"));
+        assert!(e.info.path.join("manifest.json").exists());
         assert!(e.resolve("../../etc/passwd").is_none());
         // A path that is decoded already is taken as it is.
         assert!(e.file("manifest.json").unwrap().exists());

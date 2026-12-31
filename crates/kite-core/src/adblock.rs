@@ -125,7 +125,12 @@ fn condition_holds(text: &str) -> bool {
         } else if rest.starts_with(['!', '(', ')']) {
             1
         } else {
-            rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len()).max(1)
+            match rest.find(|c: char| !(c.is_alphanumeric() || c == '_')) {
+                None => rest.len(),
+                // (What belongs to no name: one character, of however many bytes.)
+                Some(0) => rest.chars().next().map_or(1, char::len_utf8),
+                Some(n) => n,
+            }
         };
         tokens.push(rest[..len].to_owned());
         rest = rest[len..].trim_start();
@@ -339,7 +344,9 @@ impl Rules {
         Self { engine, own, html, but_not }
     }
 
-    /// Does one of the `denyallow` rules block this, which the others didn't?
+    /// Does one of the `denyallow` rules block this, which the others didn't? (The engine
+    /// names one rule that fits: when that one lets the host through, the request goes
+    /// through, though another might not.)
     fn blocked_but_for(&self, req: &Request) -> bool {
         let Some((engine, let_through)) = &self.but_not else { return false };
         let Some(rule) = engine.check_network_request(req).filter.and_then(|f| f.raw_line) else { return false };
@@ -358,10 +365,17 @@ pub struct AdBlock {
     built_from: Mutex<Option<Fingerprint>>,
     allowlist: RwLock<Vec<String>>,
     enabled: std::sync::atomic::AtomicBool,
-    pub blocked_count: std::sync::atomic::AtomicU64,
-    /// What was blocked on each site this session (by the host of the page, without "www.").
+    /// Held while an engine is built and put in place: one after the other.
+    building: Mutex<()>,
+    /// What was blocked on each site this session (by the host of the page, without "www."),
+    /// and the same in private windows.
     blocked_on: Mutex<BlockedLog>,
+    blocked_in_private: Mutex<BlockedLog>,
 }
+
+/// What an engine is built from, as the settings have it: the lists subscribed to and the
+/// user's own rules.
+pub type Inputs = (Vec<Subscription>, String);
 
 pub fn list_path(dir: &Path, url: &str) -> PathBuf {
     let name: String = url.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
@@ -386,6 +400,16 @@ pub fn request_type(qt: &str) -> &'static str {
     }
 }
 
+/// Which lists to download.
+#[derive(Clone, Copy, PartialEq)]
+enum Fetch {
+    All,
+    /// Those not there yet.
+    Missing,
+    /// And those that are some days old.
+    Stale,
+}
+
 impl AdBlock {
     pub fn new(dir: PathBuf) -> Self {
         Self {
@@ -394,8 +418,9 @@ impl AdBlock {
             built_from: Mutex::new(None),
             allowlist: RwLock::new(vec![]),
             enabled: true.into(),
-            blocked_count: 0.into(),
+            building: Mutex::default(),
             blocked_on: Mutex::default(),
+            blocked_in_private: Mutex::default(),
         }
     }
 
@@ -410,50 +435,77 @@ impl AdBlock {
     }
 
     fn allowlisted(&self, first_party: &str) -> bool {
-        let host = crate::util::host_of(first_party);
-        self.allowlist.read().unwrap_or_else(|e| e.into_inner()).iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
+        self.host_allowlisted(&crate::util::host_of(first_party))
+    }
+
+    /// Whether blocking is turned off for a host: by its own name or one it is under.
+    pub fn host_allowlisted(&self, host: &str) -> bool {
+        self.allowlist.read().unwrap_or_else(|e| e.into_inner()).iter().any(|entry| covers(entry, host))
     }
 
     fn rules(&self) -> Option<Arc<Rules>> {
         self.rules.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Build a new engine from cached lists (downloading missing/stale ones
-    /// when `download` is true) plus custom rules. Blocking; call off the UI thread.
-    pub fn rebuild(&self, subs: &[Subscription], custom_rules: &str, download: bool) -> anyhow::Result<usize> {
-        if download {
-            self.download_stale(subs);
+    /// Builds a new engine from the lists and the custom rules: with `again`, once all
+    /// lists have been downloaded anew; else at once from those that are there, and again
+    /// if some had to be fetched first. The filter lines, and the lists that couldn't be
+    /// had. Blocking; call off the UI thread.
+    /// `inputs` is asked again once the lists are there, which may take minutes: a rule
+    /// added meanwhile is in what is built last.
+    pub fn rebuild(&self, inputs: impl Fn() -> Inputs, again: bool) -> anyhow::Result<(usize, Vec<String>)> {
+        let build = || {
+            let _one_at_a_time = self.building.lock().unwrap_or_else(|e| e.into_inner());
+            let (subs, custom_rules) = inputs();
+            self.build(&subs, &custom_rules)
+        };
+        if again {
+            let failed = self.download(&inputs().0, Fetch::All);
+            return Ok((build()?, failed));
         }
-        self.build(subs, custom_rules)
+        let mut lines = build()?;
+        let missing = inputs().0.iter().filter(|s| s.enabled && !list_path(&self.dir, &s.url).exists()).count();
+        let failed = self.download(&inputs().0, Fetch::Missing);
+        if missing > failed.len() {
+            lines = build()?;
+        }
+        Ok((lines, failed))
     }
 
     /// What a start does: download missing/stale lists, then build a new engine only
     /// if the one loaded by `load_cached` wasn't built from these lists and rules.
     /// Returns the filter lines if it built one. Blocking; call off the UI thread.
-    pub fn refresh(&self, subs: &[Subscription], custom_rules: &str) -> anyhow::Result<Option<usize>> {
-        self.download_stale(subs);
-        if *self.built_from.lock().unwrap_or_else(|e| e.into_inner()) == Some(self.fingerprint(subs, custom_rules)) {
+    pub fn refresh(&self, inputs: impl Fn() -> Inputs) -> anyhow::Result<Option<usize>> {
+        self.download(&inputs().0, Fetch::Stale);
+        let _one_at_a_time = self.building.lock().unwrap_or_else(|e| e.into_inner());
+        let (subs, custom_rules) = inputs();
+        if *self.built_from.lock().unwrap_or_else(|e| e.into_inner()) == Some(self.fingerprint(&subs, &custom_rules)) {
             return Ok(None);
         }
-        self.build(subs, custom_rules).map(Some)
+        self.build(&subs, &custom_rules).map(Some)
     }
 
-    fn download_stale(&self, subs: &[Subscription]) {
+    /// Fetches these lists; the titles of those that couldn't be. (What is there of them
+    /// stays.)
+    fn download(&self, subs: &[Subscription], which: Fetch) -> Vec<String> {
+        let mut failed = vec![];
         for s in subs.iter().filter(|s| s.enabled) {
             let path = list_path(&self.dir, &s.url);
-            let stale = std::fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .map(|t| t.elapsed().unwrap_or_default() > if s.url.contains("quick-fixes") { QUICK_MAX_AGE } else { MAX_AGE })
-                .unwrap_or(true);
-            if stale {
-                match fetch(&s.url) {
-                    Ok(body) => {
-                        let _ = crate::util::write_atomic(&path, body.as_bytes());
-                    }
-                    Err(e) => log::warn!("adblock: failed to fetch {}: {e}", s.url),
-                }
+            let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().map(|t| t.elapsed().unwrap_or_default());
+            let wanted = match (which, age) {
+                (Fetch::All, _) | (_, None) => true,
+                (Fetch::Missing, Some(_)) => false,
+                (Fetch::Stale, Some(age)) => age > if s.url.contains("quick-fixes") { QUICK_MAX_AGE } else { MAX_AGE },
+            };
+            if !wanted {
+                continue;
+            }
+            if let Err(e) = fetch_list(&s.url).and_then(|body| Ok(crate::util::write_atomic(&path, body.as_bytes())?)) {
+                log::warn!("adblock: failed to fetch {}: {e}", s.url);
+                failed.push(if s.title.is_empty() { s.url.clone() } else { s.title.clone() });
             }
         }
+        failed
     }
 
     /// Changes when anything an engine is built from does: which lists are enabled,
@@ -511,14 +563,15 @@ impl AdBlock {
         true
     }
 
+    /// A request of a page itself (the tests, and the developer tool `adblock-check`).
     pub fn check(&self, url: &str, first_party: &str, qt_type: &str) -> Verdict {
-        self.check_in_page(url, first_party, first_party, qt_type)
+        self.check_in_page(url, first_party, first_party, qt_type, false)
     }
 
-    /// As `check`, for an engine that tells the frame a request comes from: the rules are
-    /// for what asks (`first_party`, the frame's document), while the page in the address
-    /// bar is the one blocking is turned off for, and the one the request is counted on.
-    pub fn check_in_page(&self, url: &str, first_party: &str, page: &str, qt_type: &str) -> Verdict {
+    /// A request that may come from a frame: the rules are for what asks (`first_party`,
+    /// the frame's document), while the page in the address bar is the one blocking is
+    /// turned off for, and the one the request is counted on.
+    pub fn check_in_page(&self, url: &str, first_party: &str, page: &str, qt_type: &str, in_private: bool) -> Verdict {
         if !self.is_enabled() || !(url.starts_with("http:") || url.starts_with("https:") || url.starts_with("ws")) {
             return Verdict::Allow;
         }
@@ -531,11 +584,8 @@ impl AdBlock {
         let Ok(req) = Request::new(url, source, request_type(qt_type), "GET") else { return Verdict::Allow };
         let r = rules.engine.check_network_request(&req);
         if r.should_block() || (r.exception.is_none() && rules.blocked_but_for(&req)) {
-            self.blocked_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let site = crate::util::host_of(if page.is_empty() { source } else { page }).trim_start_matches("www.").to_owned();
-            self.blocked_on
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+            self.blocked_log(in_private)
                 .note(site, Blocked { url: url.to_owned(), kind: request_type(qt_type), at: crate::util::now_ms(), replaced: r.redirect.is_some() });
             if let Some(redirect) = r.redirect {
                 return Verdict::Redirect(redirect);
@@ -548,23 +598,29 @@ impl AdBlock {
         Verdict::Allow
     }
 
-    /// How many requests were blocked on pages of this site, this session.
-    pub fn blocked_on(&self, host: &str) -> u64 {
-        self.blocked_on.lock().unwrap_or_else(|e| e.into_inner()).sites.get(host.trim_start_matches("www.")).map_or(0, |s| s.count)
+    fn blocked_log(&self, in_private: bool) -> std::sync::MutexGuard<'_, BlockedLog> {
+        let log = if in_private { &self.blocked_in_private } else { &self.blocked_on };
+        log.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many requests were blocked on pages of this site, this session: in ordinary
+    /// windows or in private ones.
+    pub fn blocked_on(&self, host: &str, in_private: bool) -> u64 {
+        self.blocked_log(in_private).sites.get(host.trim_start_matches("www.")).map_or(0, |s| s.count)
     }
 
     /// The latest of them, newest first.
-    pub fn blocked_list(&self, host: &str) -> Vec<Blocked> {
-        self.blocked_on
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .sites
-            .get(host.trim_start_matches("www."))
-            .map_or_else(Vec::new, |s| s.latest.iter().rev().cloned().collect())
+    pub fn blocked_list(&self, host: &str, in_private: bool) -> Vec<Blocked> {
+        self.blocked_log(in_private).sites.get(host.trim_start_matches("www.")).map_or_else(Vec::new, |s| s.latest.iter().rev().cloned().collect())
     }
 
-    pub fn clear_blocked(&self, host: &str) {
-        self.blocked_on.lock().unwrap_or_else(|e| e.into_inner()).sites.remove(host.trim_start_matches("www."));
+    pub fn clear_blocked(&self, host: &str, in_private: bool) {
+        self.blocked_log(in_private).sites.remove(host.trim_start_matches("www."));
+    }
+
+    /// The last private window closed.
+    pub fn forget_private(&self) {
+        *self.blocked_log(true) = BlockedLog::default();
     }
 
     /// As `page_plan`, for a document that may be a frame's: `page` is the host of the page
@@ -608,9 +664,23 @@ impl AdBlock {
     }
 }
 
-fn fetch(url: &str) -> anyhow::Result<String> {
-    let mut resp = crate::net::agent().get(url).header("User-Agent", crate::webext::amo::USER_AGENT).call()?;
-    Ok(resp.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string()?)
+/// Whether an exception for `entry` is one for `host`.
+pub fn covers(entry: &str, host: &str) -> bool {
+    host == entry || host.strip_suffix(entry).is_some_and(|sub| sub.ends_with('.'))
+}
+
+/// Downloads a list of filters or addresses. An error for what can't be one: the page of a
+/// hotel's network that wants a sign-in, or nothing, would else take a good list's place.
+pub(crate) fn fetch_list(url: &str) -> anyhow::Result<String> {
+    let mut resp = crate::net::agent().get(url).header("User-Agent", crate::webext::amo::USER_AGENT.as_str()).call()?;
+    let text = resp.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string()?;
+    anyhow::ensure!(looks_like_a_list(&text), "what came isn't a list");
+    Ok(text)
+}
+
+fn looks_like_a_list(text: &str) -> bool {
+    let start = text.trim_start_matches('\u{feff}').trim_start();
+    !start.is_empty() && !start.starts_with('<')
 }
 
 #[cfg(test)]
@@ -653,6 +723,57 @@ mod tests {
         }
         for no in ["env_firefox", "env_safari", "!cap_html_filtering", "ext_ubol", "!env_chromium", "env_chromium && env_mobile", "unknown_thing"] {
             assert!(!condition_holds(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_condition_that_is_none_holds_nothing_up() {
+        for odd in ["“env_chromium”", "é&&", "!", "(", "))", "&& ||", "…"] {
+            condition_holds(odd);
+        }
+        assert_eq!(preprocess("a\n!#if “env_firefox”\nb\n!#endif\nc\n"), "a\nc\n");
+    }
+
+    #[test]
+    fn what_is_built_last_has_what_was_set_last() {
+        // (Asked for the lists to download, and again when it is built.)
+        let dir = tempfile::tempdir().unwrap();
+        let ab = AdBlock::new(dir.path().into());
+        let asked = std::cell::Cell::new(0);
+        ab.rebuild(
+            || {
+                asked.set(asked.get() + 1);
+                (vec![], if asked.get() == 1 { String::new() } else { "||added.example^".into() })
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(ab.check("https://added.example/x.js", "https://news.test/", "script"), Verdict::Block);
+    }
+
+    #[test]
+    fn only_a_list_takes_a_lists_place() {
+        assert!(looks_like_a_list("[Adblock Plus 2.0]\n||ads.example^\n") && looks_like_a_list("\u{feff}! Title: x\n"));
+        assert!(!looks_like_a_list("") && !looks_like_a_list(" \n") && !looks_like_a_list("\n<!DOCTYPE html><title>Sign in</title>"));
+    }
+
+    #[test]
+    fn private_windows_have_their_own_record() {
+        let ab = engine_with("||ads.example^\n", false);
+        let block = |private| ab.check_in_page("https://ads.example/x.js", "https://news.test/", "https://news.test/", "script", private);
+        assert_eq!((block(true), block(true), block(false)), (Verdict::Block, Verdict::Block, Verdict::Block));
+        assert_eq!((ab.blocked_on("news.test", true), ab.blocked_on("news.test", false)), (2, 1));
+        assert_eq!((ab.blocked_list("news.test", true).len(), ab.blocked_list("news.test", false).len()), (2, 1));
+        ab.forget_private();
+        assert_eq!((ab.blocked_on("news.test", true), ab.blocked_on("news.test", false)), (0, 1));
+    }
+
+    #[test]
+    fn an_exception_is_for_a_host_and_all_under_it() {
+        let ab = engine_with("||ads.example^\n", false);
+        ab.set_allowlist(vec!["example.com".into()]);
+        for (host, allowed) in [("example.com", true), ("shop.example.com", true), ("notexample.com", false), ("com", false)] {
+            assert_eq!(ab.host_allowlisted(host), allowed, "{host}");
         }
     }
 
@@ -768,16 +889,16 @@ mod tests {
         ab.check("https://ads.example/b.js", "https://news.test/y", "script");
         ab.check("https://ads.example/c.js", "https://other.test/", "image");
         ab.check("https://fine.example/d.js", "https://quiet.test/", "script");
-        assert_eq!(ab.blocked_on("news.test"), 2);
-        assert_eq!(ab.blocked_on("www.news.test"), 2, "with or without www");
-        assert_eq!(ab.blocked_on("other.test"), 1);
-        assert_eq!(ab.blocked_on("quiet.test"), 0);
-        let list = ab.blocked_list("news.test");
+        assert_eq!(ab.blocked_on("news.test", false), 2);
+        assert_eq!(ab.blocked_on("www.news.test", false), 2, "with or without www");
+        assert_eq!(ab.blocked_on("other.test", false), 1);
+        assert_eq!(ab.blocked_on("quiet.test", false), 0);
+        let list = ab.blocked_list("news.test", false);
         assert_eq!(list.iter().map(|b| b.url.as_str()).collect::<Vec<_>>(), ["https://ads.example/b.js", "https://ads.example/a.js"], "newest first");
         assert_eq!(list[0].kind, "script");
-        ab.clear_blocked("www.news.test");
-        assert!(ab.blocked_list("news.test").is_empty());
-        assert_eq!(ab.blocked_on("news.test"), 0);
+        ab.clear_blocked("www.news.test", false);
+        assert!(ab.blocked_list("news.test", false).is_empty());
+        assert_eq!(ab.blocked_on("news.test", false), 0);
     }
 
     #[test]
@@ -812,13 +933,13 @@ mod tests {
     fn in_a_frame_the_rules_are_the_frames_and_the_page_has_the_say() {
         let ab = engine_with("||ads.example^$domain=player.test\nplayer.test##.ad\n||stats.example^$third-party\n", true);
         let (frame, page) = ("https://player.test/embed/1", "https://news.test/a");
-        assert_eq!(ab.check_in_page("https://ads.example/x.js", frame, page, "script"), Verdict::Block);
-        assert_eq!(ab.check_in_page("https://ads.example/x.js", page, page, "script"), Verdict::Allow, "not the page's rule");
-        assert_eq!(ab.check_in_page("https://stats.example/x.js", "", page, "script"), Verdict::Block, "asked for without a referrer");
-        assert_eq!((ab.blocked_on("news.test"), ab.blocked_on("player.test")), (2, 0), "counted on the page");
+        assert_eq!(ab.check_in_page("https://ads.example/x.js", frame, page, "script", false), Verdict::Block);
+        assert_eq!(ab.check_in_page("https://ads.example/x.js", page, page, "script", false), Verdict::Allow, "not the page's rule");
+        assert_eq!(ab.check_in_page("https://stats.example/x.js", "", page, "script", false), Verdict::Block, "asked for without a referrer");
+        assert_eq!((ab.blocked_on("news.test", false), ab.blocked_on("player.test", false)), (2, 0), "counted on the page");
         assert!(ab.plan_in_page(frame, "news.test").is_some());
         ab.set_allowlist(vec!["news.test".into()]);
-        assert_eq!(ab.check_in_page("https://ads.example/x.js", frame, page, "script"), Verdict::Allow);
+        assert_eq!(ab.check_in_page("https://ads.example/x.js", frame, page, "script", false), Verdict::Allow);
         assert_eq!(ab.plan_in_page(frame, "news.test"), None);
         assert!(ab.plan_in_page(frame, "other.test").is_some());
     }
@@ -826,12 +947,9 @@ mod tests {
     fn blocks_and_hides() {
         let dir = tempfile::tempdir().unwrap();
         let ab = AdBlock::new(dir.path().into());
-        ab.rebuild(
-            &[],
-            "||ads.example.com^\nexample.org##.banner\n@@||ads.example.com/ok^\nexample.org##^script.wall\n*$image,denyallow=cdn.test,domain=example.org",
-            false,
-        )
-        .unwrap();
+        let rules =
+            "||ads.example.com^\nexample.org##.banner\n@@||ads.example.com/ok^\nexample.org##^script.wall\n*$image,denyallow=cdn.test,domain=example.org";
+        ab.rebuild(|| (vec![], rules.into()), false).unwrap();
         assert_eq!(ab.check("https://ads.example.com/x.js", "https://news.test/", "script"), Verdict::Block);
         assert_eq!(ab.check("https://ads.example.com/ok/x.js", "https://news.test/", "script"), Verdict::Allow);
         assert_eq!(ab.check("https://ads.example.com/", "", "mainFrame"), Verdict::Allow);
@@ -863,9 +981,9 @@ mod tests {
     fn a_start_with_nothing_changed_builds_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let subs = [sub(dir.path(), "a", "||ads.example.com^")];
-        assert_eq!(started(dir.path()).refresh(&subs, "").unwrap(), Some(1), "nothing cached yet");
+        assert_eq!(started(dir.path()).refresh(|| (subs.to_vec(), "".into())).unwrap(), Some(1), "nothing cached yet");
         let ab = started(dir.path());
-        assert_eq!(ab.refresh(&subs, "").unwrap(), None);
+        assert_eq!(ab.refresh(|| (subs.to_vec(), "".into())).unwrap(), None);
         assert_eq!(ab.check("https://ads.example.com/x.js", "https://news.test/", "script"), Verdict::Block);
     }
 
@@ -873,23 +991,23 @@ mod tests {
     fn a_start_builds_when_what_the_engine_came_from_changed() {
         let dir = tempfile::tempdir().unwrap();
         let (a, mut b) = (sub(dir.path(), "a", "||ads.example.com^"), sub(dir.path(), "b", "||other.example.com^"));
-        started(dir.path()).refresh(&[a.clone(), b.clone()], "").unwrap();
+        started(dir.path()).refresh(|| ([a.clone(), b.clone()].to_vec(), "".into())).unwrap();
 
         // A list switched off in Settings, which only sets the setting.
         b.enabled = false;
         let ab = started(dir.path());
-        assert!(ab.refresh(&[a.clone(), b.clone()], "").unwrap().is_some());
+        assert!(ab.refresh(|| ([a.clone(), b.clone()].to_vec(), "".into())).unwrap().is_some());
         assert_eq!(ab.check("https://other.example.com/x.js", "https://news.test/", "script"), Verdict::Allow);
 
         // The custom rules changed (Settings, or kite:config).
         let ab = started(dir.path());
-        assert!(ab.refresh(&[a.clone(), b.clone()], "||custom.example.com^").unwrap().is_some());
+        assert!(ab.refresh(|| ([a.clone(), b.clone()].to_vec(), "||custom.example.com^".into())).unwrap().is_some());
         assert_eq!(ab.check("https://custom.example.com/x.js", "https://news.test/", "script"), Verdict::Block);
 
         // A list file changed.
         std::fs::write(list_path(dir.path(), &a.url), "||new.example.com^\n||newer.example.com^").unwrap();
         let ab = started(dir.path());
-        assert!(ab.refresh(&[a.clone(), b.clone()], "||custom.example.com^").unwrap().is_some());
+        assert!(ab.refresh(|| ([a.clone(), b.clone()].to_vec(), "||custom.example.com^".into())).unwrap().is_some());
         assert_eq!(ab.check("https://new.example.com/x.js", "https://news.test/", "script"), Verdict::Block);
     }
 
@@ -899,8 +1017,8 @@ mod tests {
         let subs = [sub(dir.path(), "a", "||ads.example.com^")];
         let old = std::time::SystemTime::now() - 2 * MAX_AGE;
         std::fs::File::options().write(true).open(list_path(dir.path(), &subs[0].url)).unwrap().set_modified(old).unwrap();
-        started(dir.path()).refresh(&subs, "").unwrap();
-        assert_eq!(started(dir.path()).refresh(&subs, "").unwrap(), None);
+        started(dir.path()).refresh(|| (subs.to_vec(), "".into())).unwrap();
+        assert_eq!(started(dir.path()).refresh(|| (subs.to_vec(), "".into())).unwrap(), None);
     }
 
     #[test]
@@ -914,8 +1032,8 @@ mod tests {
         let ab = AdBlock::new(dir.path().into());
         assert!(ab.load_cached());
         assert_eq!(ab.check("https://old.example.com/x.js", "https://news.test/", "script"), Verdict::Block);
-        assert_eq!(ab.refresh(&subs, "").unwrap(), Some(1));
+        assert_eq!(ab.refresh(|| (subs.to_vec(), "".into())).unwrap(), Some(1));
         assert_eq!(ab.check("https://ads.example.com/x.js", "https://news.test/", "script"), Verdict::Block);
-        assert_eq!(started(dir.path()).refresh(&subs, "").unwrap(), None);
+        assert_eq!(started(dir.path()).refresh(|| (subs.to_vec(), "".into())).unwrap(), None);
     }
 }

@@ -321,7 +321,7 @@ impl MediaSource {
         });
     }
 
-    /// In seconds; not a number while unknown.
+    /// In seconds; not a number while unknown, and for a stream without an end.
     pub fn duration(&self) -> f64 {
         // SAFETY: the library's function, with the C signature declared above; on this object's
         // own GObject, a reference held while `self` lives.

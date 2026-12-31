@@ -10,6 +10,8 @@ QQC2.Menu {
     id: menu
     property var browser
     property bool withTabActions: false
+    // The pane whose bar it is for (undefined: the active one's).
+    property var pane: undefined
     title: "Tab Bar"
 
     readonly property var positions: [
@@ -34,7 +36,7 @@ QQC2.Menu {
         height: visible ? implicitHeight : 0
         text: "New Tab"
         icon.name: "list-add"
-        onTriggered: menu.browser.openTab(menu.browser.app.newTabUrl(), {background: false}).focusLocationBar()
+        onTriggered: menu.browser.newTab({pane: menu.pane})
     }
     // (A property: a Menu declared inside a Menu is always added to it.)
     property ContainerMenu _containerMenu: ContainerMenu {
@@ -42,7 +44,7 @@ QQC2.Menu {
         app: menu.withTabActions && !menu.browser.privateMode ? menu.browser.app : null
         parentMenu: menu
         after: newTabItem
-        onChosen: c => menu.browser.openTab(menu.browser.app.newTabUrl(), {background: false, container: c}).focusLocationBar()
+        onChosen: c => menu.browser.newTab({pane: menu.pane, container: c})
     }
     QQC2.MenuItem {
         visible: menu.withTabActions

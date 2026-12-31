@@ -36,10 +36,7 @@ fn own_kb(process: u32) -> Option<u64> {
 
 /// The processes kweb's pages run in, if they have their own.
 fn page_processes() -> Vec<u32> {
-    #[cfg(feature = "kweb")]
-    return kweb::page_process::in_system();
-    #[cfg(not(feature = "kweb"))]
-    Vec::new()
+    kweb::page_process::in_system()
 }
 
 /// As JSON: `thread` (that thread's processor time in ms, or null where `thread` is no

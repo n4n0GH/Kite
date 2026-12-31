@@ -13,11 +13,12 @@ pub struct SavedTab {
     pub pinned: bool,
     #[serde(default)]
     pub zoom: f64,
-    /// Back/forward history as URLs, oldest first, and the current index.
-    #[serde(default)]
-    pub history: Vec<String>,
-    #[serde(default)]
-    pub history_index: i64,
+    /// "Mute Tab".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+    /// The engine chosen for it by hand ("kweb", "qtwebengine"; "" = as set).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub engine: String,
     /// Container tab id ("" = none).
     #[serde(default)]
     pub container: String,
@@ -32,6 +33,10 @@ pub struct SavedTab {
     pub tree_parent: i64,
     #[serde(default, rename = "treeCollapsed")]
     pub tree_collapsed: bool,
+    /// When it was closed (milliseconds since the epoch; 0: open, or closed by a Kite
+    /// that didn't write it down).
+    #[serde(default, rename = "closedAt", skip_serializing_if = "crate::util::is_zero")]
+    pub closed_at: i64,
 }
 
 fn no_parent() -> i64 {
@@ -45,13 +50,14 @@ impl Default for SavedTab {
             title: String::new(),
             pinned: false,
             zoom: 0.0,
-            history: Vec::new(),
-            history_index: 0,
+            muted: false,
+            engine: String::new(),
             container: String::new(),
             pane: 0,
             group: String::new(),
             tree_parent: no_parent(),
             tree_collapsed: false,
+            closed_at: 0,
         }
     }
 }
@@ -74,6 +80,9 @@ pub struct SavedWindow {
     /// Tab groups: id → {name, color, collapsed}.
     #[serde(default)]
     pub groups: serde_json::Map<String, serde_json::Value>,
+    /// As a tab's `closed_at`.
+    #[serde(default, rename = "closedAt", skip_serializing_if = "crate::util::is_zero")]
+    pub closed_at: i64,
 }
 
 impl SavedWindow {
@@ -165,7 +174,7 @@ pub struct SessionStore {
 
 impl SessionStore {
     pub fn load(path: PathBuf) -> Self {
-        let data = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let data = crate::util::load_json(&path).unwrap_or_default();
         Self { path, data }
     }
 
@@ -178,16 +187,20 @@ impl SessionStore {
         self.data.running
     }
 
+    /// (Told every few seconds: written down only if something is new.)
     pub fn set_windows(&mut self, windows: Vec<SavedWindow>) -> anyhow::Result<()> {
+        if self.data.windows == windows && self.path.exists() {
+            return Ok(());
+        }
         self.data.windows = windows;
         self.save()
     }
 
     pub fn push_closed_tab(&mut self, tab: SavedTab) {
-        if !crate::history::is_recordable(&tab.url) && tab.history.len() <= 1 {
+        if !crate::history::is_recordable(&tab.url) {
             return;
         }
-        self.data.closed_tabs.insert(0, tab);
+        self.data.closed_tabs.insert(0, SavedTab { closed_at: crate::util::now_ms(), ..tab });
         self.data.closed_tabs.truncate(MAX_CLOSED);
         let _ = self.save();
     }
@@ -206,7 +219,7 @@ impl SessionStore {
         if w.tabs.is_empty() {
             return;
         }
-        self.data.closed_windows.insert(0, w);
+        self.data.closed_windows.insert(0, SavedWindow { closed_at: crate::util::now_ms(), ..w });
         self.data.closed_windows.truncate(MAX_CLOSED);
         let _ = self.save();
     }
@@ -219,6 +232,14 @@ impl SessionStore {
         } else {
             None
         }
+    }
+
+    /// Forgets the tabs and windows closed at `since` or later (0: all). One whose time
+    /// isn't known goes too.
+    pub fn clear_closed(&mut self, since: i64) {
+        self.data.closed_tabs.retain(|t| t.closed_at != 0 && t.closed_at < since);
+        self.data.closed_windows.retain(|w| w.closed_at != 0 && w.closed_at < since);
+        let _ = self.save();
     }
 }
 
@@ -251,7 +272,7 @@ fn same_name(a: &str, b: &str) -> bool {
 
 impl NamedSessions {
     pub fn load(path: PathBuf) -> Self {
-        let items = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let items = crate::util::load_json(&path).unwrap_or_default();
         Self { path, items }
     }
 
@@ -348,6 +369,42 @@ mod tests {
 
     fn window(urls: &[&str]) -> SavedWindow {
         SavedWindow { tabs: urls.iter().map(|u| SavedTab { url: (*u).into(), ..Default::default() }).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn what_was_closed_is_forgotten_from_a_time_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = SessionStore::load(dir.path().join("session.json"));
+        for url in ["https://a.example/", "https://b.example/", "https://c.example/"] {
+            s.push_closed_tab(tab(url));
+        }
+        s.push_closed_window(window(&["https://d.example/"]));
+        assert!(s.data.closed_tabs.iter().all(|t| t.closed_at > 0) && s.data.closed_windows[0].closed_at > 0);
+        s.data.closed_tabs[0].closed_at = 900;
+        s.data.closed_tabs[1].closed_at = 0;
+        s.data.closed_tabs[2].closed_at = 100;
+        s.data.closed_windows[0].closed_at = 100;
+        s.clear_closed(500);
+        // (One closed at a time nobody wrote down may be a recent one.)
+        assert_eq!(s.data.closed_tabs.iter().map(|t| t.url.as_str()).collect::<Vec<_>>(), ["https://a.example/"]);
+        assert_eq!(s.data.closed_windows.len(), 1);
+        s.clear_closed(0);
+        assert!(s.data.closed_tabs.is_empty() && s.data.closed_windows.is_empty());
+    }
+
+    #[test]
+    fn a_session_that_cant_be_read_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        std::fs::write(&path, "{\"windows\": [").unwrap();
+        let mut s = SessionStore::load(path.clone());
+        assert!(s.data.windows.is_empty());
+        s.set_windows(vec![window(&["https://a.example/"])]).unwrap();
+        assert_eq!(std::fs::read_to_string(path.with_file_name("session.json.damaged")).unwrap(), "{\"windows\": [");
+        // The same windows again: nothing to write.
+        std::fs::write(&path, "x").unwrap();
+        s.set_windows(vec![window(&["https://a.example/"])]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
     }
 
     #[test]
@@ -468,8 +525,8 @@ mod tests {
         ];
         sent[0].pinned = true;
         sent[0].group = "g1".into();
-        for i in 1..4 {
-            sent[i].group = "g1".into();
+        for tab in &mut sent[1..4] {
+            tab.group = "g1".into();
         }
         sent[1].tree_collapsed = true;
         sent[2].tree_parent = 1;

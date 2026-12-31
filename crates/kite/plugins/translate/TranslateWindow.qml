@@ -173,7 +173,6 @@ Item {
                 Layout.fillWidth: true
                 enabled: root.store && root.store.languages.length > 0
                 QQC2.ComboBox {
-                    id: fromBox
                     Layout.fillWidth: true
                     model: root.store ? root.store.languages : []
                     textRole: "name"
@@ -194,7 +193,6 @@ Item {
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
                 QQC2.ComboBox {
-                    id: toBox
                     Layout.fillWidth: true
                     model: root.store ? root.store.languages : []
                     textRole: "name"

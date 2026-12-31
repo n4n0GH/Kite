@@ -518,6 +518,20 @@ function run() {
     addEventListener("blur", releaseHeld)
     document.addEventListener("visibilitychange", releaseHeld)
 
+    // Kept for Back, a page would come back with the keys as they were, or with them on after
+    // they were turned off: it lets go of them, and asks for them as it is shown again. And a
+    // frame asks, as it gets the keyboard, whether the page is in insert mode: one of another
+    // site isn't told otherwise.
+    function onHide(e) {
+        if (!e.persisted) return
+        globalThis.__kiteVim.stop()
+        delete globalThis.__kiteVim
+        addEventListener("pageshow", () => kitePluginSend({cmd: "shown"}), {once: true})
+    }
+    function onFocus() { if (inFrame) kitePluginSend({cmd: "focused"}) }
+    addEventListener("pagehide", onHide)
+    addEventListener("focus", onFocus)
+
     globalThis.__kiteVim = {
         hintsCollect, hintsShow, hintsFilter, hintsEnd, hintsPick, scroll,
         pass(on) { passing = on },
@@ -527,6 +541,8 @@ function run() {
             moving.clear()
             releaseHeld()
             removeEventListener("blur", releaseHeld)
+            removeEventListener("pagehide", onHide)
+            removeEventListener("focus", onFocus)
             document.removeEventListener("visibilitychange", releaseHeld)
             removeEventListener("keydown", onKeyDown, true)
             removeEventListener("keyup", onKeyUp, true)

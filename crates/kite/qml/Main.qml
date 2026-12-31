@@ -1,10 +1,8 @@
 import QtCore
 import QtQuick
 import QtQuick.Window
-import QtQuick.Controls as QQC2
 import QtWebEngine
 import QtWebChannel
-import org.kde.kirigami as Kirigami
 import org.kde.notification
 import org.kde.kite
 import "extcall.js" as ExtCall
@@ -25,17 +23,57 @@ QtObject {
     property Component _protoComp: Component { WebEngineProfilePrototype {
         storageName: app.mainStorageName
         persistentStoragePath: Browser.webEnginePath()
-        // Cookies in memory only when Kite keeps them sealed on disk (sealed.rs, glue.cpp
-        // restoreSealedCookies).
         // The disk cache, this profile's own (Browser.webEngineCachePath: QtWebEngine's
         // default is named by storageName alone, shared by all profiles).
         cachePath: Browser.isPrivate() ? "" : Browser.webEngineCachePath() + "/default"
+        // Cookies in memory only when Kite keeps them sealed on disk (sealed.rs, glue.cpp
+        // restoreSealedCookies).
         persistentCookiesPolicy: Browser.cookiesSealed() ? WebEngineProfile.NoPersistentCookies : WebEngineProfile.AllowPersistentCookies
         persistentPermissionsPolicy: WebEngineProfile.StoreOnDisk
     } }
     property Component _privateProtoComp: Component { WebEngineProfilePrototype {} }
     property WebEngineProfile profile: null
+    // The private windows' profile. It ends with the last of them, and its cookies, storage
+    // and cache with it, which are kept nowhere else: the next private window has a new one.
     property WebEngineProfile privateProfile: null
+    // The same with what made it and its downloads, for reading without a change being told
+    // (as `containerProfiles`).
+    readonly property var _private: ({proto: null, profile: null, downloads: []})
+    function makePrivateProfile() {
+        _private.proto = _privateProtoComp.createObject(app)
+        _private.profile = _private.proto.instance()
+        _private.downloads = []
+        privateProfile = _private.profile
+        configureProfile(privateProfile, _private.downloads)
+        if (_started) {
+            Browser.hookMainProfiles()
+            installUserScripts()
+        }
+        return privateProfile
+    }
+    function endPrivateProfile() {
+        if (!_private.proto) return
+        _pastPrivate.push(Object.assign({}, _private))
+        _private.proto = null
+        _private.profile = null
+        _private.downloads = []
+        privateProfile = null
+        _pastPrivateGo.restart()
+    }
+    // (Once its pages are gone, which takes a moment. A download that goes on, or that may be
+    // gone on with, is the profile's and would end with it.)
+    readonly property var _pastPrivate: []
+    property Timer _pastPrivateGo: Timer {
+        interval: 10000
+        onTriggered: {
+            for (const past of app._pastPrivate.splice(0)) {
+                const over = d => !d || d.state === WebEngineDownloadRequest.DownloadCompleted || d.state === WebEngineDownloadRequest.DownloadCancelled
+                if (past.downloads.every(over)) past.proto.destroy()
+                else app._pastPrivate.push(past)
+            }
+            if (app._pastPrivate.length) restart()
+        }
+    }
 
     // ---- container tabs ("privacy.containers") ------------------------------
     // Each container is a profile of its own (cookies, storage, cache,
@@ -85,7 +123,7 @@ QtObject {
     // one). Only looks it up: openTab() creates a container's profile first.
     function profileFor(privateMode, container) {
         ensureQt()
-        if (privateMode) return privateProfile
+        if (privateMode) return _private.profile || makePrivateProfile()
         if (container && !containerProfiles[container] && containersEnabled) return containerProfile(container)
         return (container && containerProfiles[container]) || profile
     }
@@ -101,12 +139,10 @@ QtObject {
     function ensureQt() {
         if (profile) return
         profile = _protoComp.createObject(app).instance()
-        privateProfile = _privateProtoComp.createObject(app).instance()
-        for (const p of [profile, privateProfile]) configureProfile(p)
+        configureProfile(profile)
         // Objects containing web views need the profile to exist first.
         optionsDialog = _optionsComp.createObject(null, {profile: profile})
         optionsDialog.linkOpened.connect(url => openUrl(url, "tab"))
-        authFlow = _authComp.createObject(null, {profile: profile})
         if (_started) {
             // Made after start: hooked up now (at start, bootstrap.cpp does it), with the
             // scripts.
@@ -134,7 +170,6 @@ QtObject {
     property int nextTabId: 1
     property int nextWindowId: 1
     property bool quitting: false
-    property var settingsCache: ({})
 
     Component.onCompleted: {
         if (!qtLate) ensureQt()
@@ -162,16 +197,21 @@ QtObject {
     function pluginEnabled(plugin) {
         if (pluginsDisabled) return false
         const on = setting("plugins." + plugin.id + ".enabled")
-        return on === null ? plugin.defaultEnabled : !!on
+        // (One installed from a file: that very one. Another of its name, installed after it
+        // was removed, isn't what the user turned on.)
+        return on === null ? plugin.defaultEnabled : !!on && (setting("plugins." + plugin.id + ".installation") || "") === (plugin.installation || "")
     }
-    function setPluginEnabled(plugin, on) { if (!pluginsDisabled) Browser.setSetting("plugins." + plugin.id + ".enabled", JSON.stringify(on)) }
+    function setPluginEnabled(plugin, on) {
+        if (pluginsDisabled) return
+        if (on && plugin.installed) Browser.setSetting("plugins." + plugin.id + ".installation", JSON.stringify(plugin.installation))
+        Browser.setSetting("plugins." + plugin.id + ".enabled", JSON.stringify(on))
+    }
     function pluginSetting(plugin, key) {
         const v = setting("plugins." + plugin.id + "." + key)
         return v === null ? plugin.settings[key] : v
     }
     function setPluginSetting(plugin, key, value) { Browser.setSetting("plugins." + plugin.id + "." + key, JSON.stringify(value)) }
     function pluginUrl(plugin, file) { return plugin.baseUrl + file }
-    // Plugins' items for the whole browser, while they're on.
     // A plugin's item for the whole browser (its window items reach it here), or null.
     function pluginAppItem(pluginId) {
         for (let i = 0; i < pluginApps.count; ++i) {
@@ -207,6 +247,7 @@ QtObject {
             const settings = {}
             for (const key of Object.keys(p.settings)) settings[key] = pluginSetting(p, key)
             p.pageScripts.forEach((s, i) => {
+                if (s.setting && !settings[s.setting]) return
                 const files = s.files.map(f => Browser.pluginFile(f).replace(".pragma library", "")).join("\n")
                 // The page's own world gets neither: the page could read them there,
                 // and would then be able to imitate the plugin's messages.
@@ -433,6 +474,7 @@ QtObject {
     property var liveSettings: liveKeys.reduce((o, k) => { o[k] = setting(k); return o }, {})
     property Connections _settingsConn: Connections {
         target: Browser
+        function onNotSaved(why) { app.toast(why, "dialog-error") }
         function onSettingChanged(key, json) {
             if (app.liveKeys.includes(key)) {
                 const o = Object.assign({}, app.liveSettings)
@@ -442,16 +484,20 @@ QtObject {
             if (app.profileKeys.includes(key)) for (const p of app.allProfiles()) app.applyProfileSettings(p)
             if (["web.doNotTrack", "privacy.globalPrivacyControl", "privacy.antiFingerprinting", "web.googleSignIn", "web.localStorage", "web.userAgent", "web.unblockContextMenu", "web.unblockSelection"].includes(key)) app.installUserScripts()
             // (As the switch in Settings does; the welcome page's levels change it too.)
-            if (key === "extensions.enabled") { app.installUserScripts(); app.backgroundHost.reload() }
             if (key === "engine.kwebExtensions") app.installUserScripts()
+            if (key === "adblock.subscriptions" || key === "adblock.customRules") adblockRebuild.restart()
             // (What their pages say they run in: the background pages are loaded again to read it.)
-            if (key === "extensions.firefoxUserAgent") app.backgroundHost.reload()
+            if (key === "extensions.firefoxUserAgent") app.backgroundHost.restart()
             if (key.startsWith("plugins.")) {
                 app.pluginActions = app.enabledPluginActions()
                 app.installUserScripts()
             }
         }
     }
+
+    // The blocker is built from its lists and rules again when they change, wherever that
+    // was (Settings, a rule picked on a page, an import), once for all that changes together.
+    property Timer adblockRebuild: Timer { interval: 200; onTriggered: Browser.reloadAdblock(false) }
 
     // Screen Wake Lock decisions per site for this session (WebTab).
     property var wakeLockSites: ({})
@@ -480,9 +526,10 @@ QtObject {
         // The user agent (Settings → Browsing): Kite's default leaves out the
         // "QtWebEngine/6.x" QtWebEngine names, which few browsers send and so
         // would help identify the user: without it, it reads like Chrome.
-        // "kite:qtwebengine" keeps it; anything else is another browser's.
-        const ua = setting("web.userAgent")
-        p.httpUserAgent = ua === "kite:qtwebengine" ? defaultUserAgent : ua ? ua : defaultUserAgent.replace(/ ?QtWebEngine\/[\d.]+/, "")
+        // "kite:qtwebengine" keeps it; "kite:servo" is about kweb's tabs alone; anything
+        // else is another browser's.
+        const ua = setting("web.userAgent") === "kite:servo" ? "" : setting("web.userAgent")
+        p.httpUserAgent = ua === "kite:qtwebengine" ? defaultUserAgent : ua ? Browser.currentUserAgent(ua) : defaultUserAgent.replace(/ ?QtWebEngine\/[\d.]+/, "")
         // The languages pages are asked for (Settings → Browsing). QtWebEngine sends
         // no Accept-Language unless given one, which no browser does: sites behind a
         // bot check (bunny.net's, on xdaforums.com) then never let Kite in. Pages
@@ -494,7 +541,8 @@ QtObject {
         p.spellCheckLanguages = JSON.parse(Browser.spellCheckLanguages())
     }
 
-    function configureProfile(p) {
+    // (`privates`: of the private windows', the list its downloads go into.)
+    function configureProfile(p, privates) {
         if (defaultUserAgent === "") {
             defaultUserAgent = p.httpUserAgent
             // What a site's "Kite, naming QtWebEngine" user agent stands for.
@@ -502,10 +550,10 @@ QtObject {
         }
         applyProfileSettings(p)
         p.downloadRequested.connect(d => {
-            if (p === privateProfile) _privateDownloads.push(d)
+            if (privates) { _privateDownloads.push(d); privates.push(d) }
             onDownloadRequested(d)
         })
-        p.presentNotification.connect(n => onWebNotification(n, p === privateProfile))
+        p.presentNotification.connect(n => onWebNotification(n, !!privates))
     }
 
     // Called (queued) by the C++ bootstrap once the profiles are hooked up.
@@ -526,9 +574,10 @@ QtObject {
         if (!networkReady && Extensions.networkReady()) networkReady = true
         // A new profile: the welcome page, by itself (also after quitting it
         // halfway). Addresses to open, as from a link in another app, mean
-        // browsing has started: then it's skipped, with the default level.
+        // browsing has started: then it's skipped, with the default level. As it is in a
+        // child's profile that may not change settings.
         if (Browser.welcomePending()) {
-            if (urls.length === 0) {
+            if (urls.length === 0 && Browser.maySetSetting("adblock.enabled")) {
                 newWindow({urls: ["kite:welcome"]})
                 backgroundHost.reload()
                 Browser.listenForStarts()
@@ -562,7 +611,8 @@ QtObject {
     function openFromOutside(request) {
         Browser.useActivationToken(request.token)
         // Not into a private window, from outside.
-        const usable = activeWindow && !activeWindow.privateMode ? activeWindow : windows.find(w => !w.privateMode)
+        const fits = w => !w.privateMode && !w.popupType
+        const usable = activeWindow && fits(activeWindow) ? activeWindow : windows.find(fits)
         const w = usable && !request.newWindow ? usable : newWindow({urls: request.urls})
         if (w === usable) for (const u of request.urls) w.openTab(u, {background: false})
         WindowActivation.bringToFront(w)
@@ -643,18 +693,21 @@ QtObject {
         return newWindow({tabs: saved.tabs, current: saved.current, saved: saved, geometry: saved.geometry, maximized: saved.maximized})
     }
 
+    // The windows a session is made of: no private ones, no popups of extensions.
+    function sessionWindows() { return windows.filter(w => !w.privateMode && !w.popupType) }
+
     // ---- sessions kept under a name (SessionMenu.qml, SessionDialogs.qml) ------
     // The regular windows, as for the session restored at startup; answers with
     // an error message, or "".
     function saveNamedSession(name) {
-        return Browser.saveNamedSession(name, JSON.stringify(windows.filter(w => !w.privateMode).map(w => w.saveState())))
+        return Browser.saveNamedSession(name, JSON.stringify(sessionWindows().map(w => w.saveState())))
     }
     // Its windows beside the open ones, or instead of them (`replace`; private
     // windows stay, and the others go to Recently Closed as usual).
     function openNamedSession(name, replace) {
         const saved = JSON.parse(Browser.namedSession(name)).filter(w => w.tabs.length > 0)
         if (!saved.length) return
-        const before = windows.filter(w => !w.privateMode)
+        const before = sessionWindows()
         for (const w of saved) restoreWindow(w)
         if (replace) for (const w of before) w.close()
     }
@@ -688,8 +741,18 @@ QtObject {
     }
 
     // (The last private one, popup windows among them: what was kept for them is forgotten.)
+    signal privateOver()
     function privateWindowClosed(w) {
-        if (w.privateMode && !windows.concat(popups).some(x => x.privateMode)) { Browser.forgetPrivateDownloads(); Browser.forgetPrivateAnswers() }
+        if (!w.privateMode || windows.concat(popups).some(x => x.privateMode)) return
+        Browser.forgetPrivateDownloads()
+        Browser.forgetPrivateAnswers()
+        midiPrivateSites = ({})
+        const kept = {}
+        for (const key in wakeLockSites) if (!key.startsWith("private:")) kept[key] = wakeLockSites[key]
+        wakeLockSites = kept
+        _privateSaveAs = ({})
+        privateOver()
+        endPrivateProfile()
     }
 
     function windowClosed(w) {
@@ -698,7 +761,10 @@ QtObject {
         // (An extension's popup windows aren't the session: with the last browser window
         // they go too.)
         const last = !quitting && !w.popupType && windows.filter(x => !x.popupType).length === 1
-        if (last) saveSession()
+        // (With only private windows left open, too: nothing is saved over it until there is
+        // another ordinary one, saveSession.)
+        const lastOfSession = !quitting && !w.popupType && !w.privateMode && sessionWindows().length === 1
+        if (last || lastOfSession) saveSession()
         windows = windows.filter(x => x !== w)
         Extensions.browserEvent("windowRemoved", JSON.stringify({windowId: w.windowId}))
         privateWindowClosed(w)
@@ -732,7 +798,7 @@ QtObject {
     // is in millimetres; `toFile`: no printer's paper, so the page may have another size too.
     function makeKwebPdf(tab, path, paper, toFile, asked) {
         const px = mm => mm * 96 / 25.4
-        tab.view.printToPdf(path, {width: px(paper.width), height: px(paper.height), margins: paper.margins.map(px), margins_chosen: !!paper.marginsChosen,
+        tab.view.printToPdf(path, {width: px(paper.width), height: px(paper.height), margins: paper.margins.map(px), margins_chosen: !!paper.marginsChosen, pages: paper.pages || [],
                                    free_size: toFile, backgrounds: !!setting("web.printBackgrounds")}, asked || "")
     }
     // (A page saved without asking for paper: half-inch margins on A4.)
@@ -741,6 +807,18 @@ QtObject {
         if (tab.shownByKweb) makeKwebPdf(tab, path, {width: 210, height: 297, margins: margins}, true)
         else makePdf(tab, path, WebEngineView.A4, false, margins)
     }
+    // The page being printed is gone (its tab closed, crashed or shown by the other engine):
+    // its PDF never comes, and another page may be printed.
+    function printingGone(tab) {
+        if (_printingTab !== tab) return
+        _printingTab = null
+        _printAsked = ""
+        if (_printPdf === "") return
+        _printPdf = ""
+        Browser.printCancel()
+    }
+    // The paper for it is chosen, and its PDF on the way.
+    function preparesToPrint(tab) { return _printingTab === tab && _printPdf !== "" }
     function printTab(tab, asked) {
         if (!tab || _printingTab) {
             if (tab && asked) tab.view.answerDialog(asked, false, "", false)
@@ -776,6 +854,8 @@ QtObject {
             }
             const c = JSON.parse(json)
             app._printPdf = c.path
+            // (QtWebEngine writes no part of a page to a file.)
+            if (c.pages.length && !t.shownByKweb) t.window.toast("A file gets all the pages", "document-print")
             if (t.shownByKweb) app.makeKwebPdf(t, c.path, c, false, asked)
             else app.makePdf(t, c.path, c.pageSize, c.landscape, c.margins)
         }
@@ -790,7 +870,7 @@ QtObject {
     function startPageUrl(target) {
         if (liveSettings["startpage." + target + ".copy"]) return "kite:startpage/" + target + "/"
         const f = liveSettings["startpage." + target + ".file"] || ""
-        return f ? "file://" + encodeURI(f) : ""
+        return f ? fileUrl(f) : ""
     }
     function startPageFile(target) {
         return liveSettings["startpage." + target + ".copy"] ? Browser.startPageCopyPath(target) : (liveSettings["startpage." + target + ".file"] || "")
@@ -866,16 +946,14 @@ QtObject {
         return open.length ? open[open.length - 1] : newWindow()
     }
 
-    // (`win`: the window to use, else the active one.)
+    // (`win`: the window to use, else the active one; not an extension's popup.)
     function openUrl(url, where, win) {
-        const w = win || activeWindow || newWindow({empty: true})
-        if (where === "window") return newWindow({urls: [url]})
+        const w = win || (activeWindow && activeWindow.popupType ? browserWindowFor(activeWindow) : activeWindow) || newWindow({empty: true})
+        if (where === "window") return newWindow({urls: [url], privateMode: w.privateMode})
         if (where === "current" && w.currentTab) { w.currentTab.load(url); return w.currentTab }
         return w.openTab(url, {background: where === "background"})
     }
 
-    // Settings with changes not applied asks before Kite goes; then `then`
-    // carries on. Whether it's asking.
     // Settings has changes not applied: asked about in `win` (the window being
     // closed; else the active one), and `then` once answered. True if it asks.
     function askBeforeQuit(then, win) {
@@ -933,7 +1011,7 @@ QtObject {
         if (!sessionSaved) saveSession()
         Browser.setRunning(false)
         Browser.deleteSessionCookies()
-        if (setting("privacy.clearOnExit")) Browser.clearPrivateData(JSON.stringify({history: true, cookies: true, cache: true, downloads: true, closedTabs: true}))
+        if (setting("privacy.clearOnExit")) Browser.clearPrivateData(JSON.stringify({history: true, cookies: true, cache: true, downloads: true, closedTabs: true, atEnd: true}))
         for (const w of windows.concat(popups)) w.destroy()
         Qt.quit()
     }
@@ -941,7 +1019,9 @@ QtObject {
     // ---- session --------------------------------------------------------------
     function saveSession() {
         if (Browser.isPrivate()) return
-        Browser.saveSession(JSON.stringify(windows.filter(w => !w.privateMode && !w.popupType).map(w => w.saveState())))
+        const own = sessionWindows()
+        if (own.length === 0 && windows.length > 0) return
+        Browser.saveSession(JSON.stringify(own.map(w => w.saveState())))
     }
     // (Again once Chromium's processes are surely up.)
     property Timer crashHandlerCheck: Timer { interval: 10000; onTriggered: Browser.checkCrashHandler() }
@@ -996,6 +1076,13 @@ QtObject {
     }
     // A site's settings were changed (Settings, the site info popup): scripts
     // are rebuilt, open tabs of the site pick up zoom and dark mode.
+    // (All of them, by an import.)
+    function allSiteSettingsChanged() {
+        installUserScripts()
+        const hosts = new Set()
+        for (const w of windows) for (let i = 0; i < w.count; ++i) hosts.add(Browser.hostOf(w.tabs.get(i).url))
+        for (const host of hosts) if (host) siteSettingsEdited(host)
+    }
     signal siteSettingsEdited(string host)
     function siteSettingsChanged(host) {
         installUserScripts()
@@ -1069,7 +1156,7 @@ QtObject {
         installKwebScripts(sites, fromPlugins)
     }
     // The same for the pages kweb shows (KwebPage.qml), which takes one list for all of
-    // them: kweb only shows pages of the profile's own, not private or container ones.
+    // them, private and container ones too.
     // What leans on QtWebEngine stays out: the bridge world and what talks through it
     // (wake lock, MIDI; forms have a script of their own), and what makes up for something
     // QtWebEngine lacks.
@@ -1088,13 +1175,16 @@ QtObject {
         // Selecting and copying text on pages that keep it from the user, as above.
         if (setting("web.unblockSelection"))
             wanted.push({name: "kite:textUnblock", worldId: 1, runsOnSubFrames: true, injectionPoint: 0, sourceCode: Browser.textUnblockScript()})
+        // Kite's right-click menu, as above: always with Shift, and where a page cancels it
+        // without one of its own.
+        wanted.push({name: "kite:contextMenu", worldId: 1, runsOnSubFrames: true, injectionPoint: 0, sourceCode: Browser.contextMenuScript(!!setting("web.unblockContextMenu"))})
         // Do Not Track and Global Privacy Control are kweb's own (navigator and headers),
         // not scripts: bot checks tell a scripted getter on navigator from a native one.
         Browser.setKwebSmallWindow(pipAvailable)
         Browser.setKwebPrivacySignals(setting("web.doNotTrack") === true, setting("privacy.globalPrivacyControl") === true)
         // Where the page is scrolled to, for the scroll bars Kite draws (KwebPage.qml).
         wanted.push({name: "kite:kwebScroll", worldId: 1, runsOnSubFrames: false, injectionPoint: 0, sourceCode: Browser.kwebScrollScript()})
-        // Sound playing and typed, unsent text, which keep a tab from being unloaded.
+        // Typed, unsent text, which keeps a tab from being unloaded.
         wanted.push({name: "kite:kwebKeep", worldId: 1, runsOnSubFrames: true, injectionPoint: 0, sourceCode: Browser.kwebKeepScript()})
         // Saved logins and addresses (KwebPage.qml, "forms"), in every frame.
         wanted.push({name: "kite:kwebForms", worldId: 1, runsOnSubFrames: true, injectionPoint: 0, sourceCode: Browser.kwebFormsScript()})
@@ -1161,14 +1251,14 @@ QtObject {
         return out
     }
     // A rule of the user's, kept with their others. `from`: where it came from, in a comment.
-    signal customFiltersChanged()
+    signal customFiltersChanged(string added)
     function addCustomFilter(rule, from) {
         const rules = setting("adblock.customRules")
         if (rules.split("\n").some(l => l.trim() === rule)) return
         const comment = from ? "! " + new Date().toISOString().slice(0, 10) + " " + from + "\n" : ""
-        Browser.setSetting("adblock.customRules", JSON.stringify((rules && !rules.endsWith("\n") ? rules + "\n" : rules) + comment + rule + "\n"))
-        Browser.reloadAdblock(false)
-        customFiltersChanged()
+        const added = comment + rule + "\n"
+        Browser.setSetting("adblock.customRules", JSON.stringify((rules && !rules.endsWith("\n") ? rules + "\n" : rules) + added))
+        customFiltersChanged(added)
     }
     function adblockScriptsOf(profile) {
         const sites = adblockSites[profile.storageName + (profile.offTheRecord ? ":private" : "")] || {}
@@ -1213,6 +1303,9 @@ QtObject {
         function onChanged(what) {
             if (what === "scripts") app.installUserScripts()
             if (what === "background") backgroundHost.reload()
+            if (what === "history") Browser.historyChanged()
+            if (what === "bookmarks") Browser.bookmarksChanged()
+            if (what === "downloads") Browser.downloadsChanged()
             // (A setting an extension changed: the containers, or that they are on.)
             if (what.startsWith("privacy.")) Browser.settingWasChanged(what)
         }
@@ -1261,8 +1354,6 @@ QtObject {
         else console.info(cat, text)
     }
 
-    // Web pages wait for content blockers (e.g. uBlock Origin) to load their
-    // filters at startup, so the first pages aren't loaded unfiltered.
     // kweb ended by a fault of its own, which it cannot be brought back from here: until Kite
     // is started again all pages are QtWebEngine's.
     property bool kwebEnded: false
@@ -1270,9 +1361,11 @@ QtObject {
         if (kwebEnded) return
         kwebEnded = true
         console.warn("kweb has ended: " + reason)
-        const w = windows.length ? currentWindowFor() : null
+        const w = activeWindow || windows[0]
         if (w) w.toast("kweb has stopped working. Pages are shown with QtWebEngine until Kite is started again.", "dialog-warning", 20000)
     }
+    // Web pages wait for content blockers (e.g. uBlock Origin) to load their
+    // filters at startup, so the first pages aren't loaded unfiltered.
     property bool networkReady: false
     property Timer networkReadyTimer: Timer {
         interval: 50; repeat: true; running: !app.networkReady
@@ -1315,33 +1408,37 @@ QtObject {
             if (p.url) t.load(p.url)
             if (p.active || p.highlighted) t.activate()
             if (p.pinned !== undefined) t.setPinned(p.pinned)
-            if (p.muted !== undefined) t.view.audioMuted = p.muted
+            if (p.muted !== undefined) t.soundMuted = !!p.muted
             return t.extInfo()
         }
         case "tabs.remove":
             for (const id of a.tabIds) { const t = findTab(id); if (t) t.close() }
             return null
-        case "tabs.reload": { const t = tabOrThrow(a.tabId); (a.props && a.props.bypassCache) ? t.view.reloadAndBypassCache() : t.view.reload(); return null }
+        case "tabs.reload": { const t = tabOrThrow(a.tabId); t.reload(!!a.props && !!a.props.bypassCache); return null }
         case "tabs.discard": { for (const id of [].concat(a.tabId)) { const t = tabOrThrow(id); if (!t.visible) t.unload() } return null }
         case "tabs.goBack": tabOrThrow(a.tabId).goBack(); return null
         case "tabs.goForward": tabOrThrow(a.tabId).view.goForward(); return null
-        case "tabs.duplicate": { const t = tabOrThrow(a.tabId); return t.window.openTab(t.url, {background: false, index: t.index + 1, container: t.container}).extInfo() }
+        case "tabs.duplicate": { const t = tabOrThrow(a.tabId); return t.window.openTab(t.url, {background: false, index: t.window.indexOfTab(t.tabId) + 1, pane: t.pane, container: t.container}).extInfo() }
         case "tabs.getZoom": return tabOrThrow(a.tabId).view.zoomFactor
         case "tabs.setZoom": { const t = tabOrThrow(a.tabId); if (a.zoom > 0) t.setZoom(a.zoom); else t.resetZoom(); return null }
         case "tabs.move": {
             const out = []
             const to = a.props.windowId !== undefined ? findWindow(a.props.windowId) : null
             if (a.props.windowId !== undefined && !to) throw new Error("Invalid window ID: " + a.props.windowId)
-            let at = a.props.index
+            // The first goes to the place named, the others follow it one by one, in each
+            // window for itself (as in Firefox). `last`: where the one before is, by window.
+            const last = {}
             for (const id of a.tabIds) {
-                const t = tabOrThrow(id)
+                const t = tabOrThrow(id), w = to || t.window, here = w === t.window
                 // (Not between private windows and others, as in Firefox.)
-                if (to && to !== t.window) {
-                    if (to.privateMode === t.window.privateMode) out.push(t.window.moveTabToWindow(id, to, at < 0 ? -1 : at++).extInfo())
-                    continue
-                }
-                t.window.moveTab(t.index, a.props.index < 0 ? t.window.count - 1 : a.props.index)
-                out.push(t.extInfo())
+                if (w.privateMode !== t.window.privateMode) continue
+                const from = here ? w.indexOfTab(id) : -1, before = last[w.windowId]
+                const end = w.count - (here ? 1 : 0)
+                const at = before === undefined ? (a.props.index < 0 ? end : Math.min(a.props.index, end)) : here && from <= before ? before : before + 1
+                if (here) w.moveTab(from, w.clampToSection(from, at))
+                const moved = here ? t : t.window.moveTabToWindow(id, w, at)
+                last[w.windowId] = w.indexOfTab(id)
+                out.push(moved.extInfo())
             }
             return out
         }
@@ -1363,7 +1460,7 @@ QtObject {
                 const fmt = (a.options && a.options.format === "jpeg") ? "jpg" : "png"
                 const path = Browser.tempFile("capture-" + Date.now() + "." + fmt)
                 r.saveToFile(path)
-                reply(true, Browser.fileToDataUrl(path))
+                reply(true, Browser.takeFileAsDataUrl(path))
             })
             return undefined
         }
@@ -1429,15 +1526,20 @@ QtObject {
             const d = a[0] || {}
             if (d.incognito && !_extSeesPrivate) throw new Error("Extension does not have permission for incognito mode")
             const urls = d.url ? (Array.isArray(d.url) ? d.url : [d.url]) : []
+            // (A tab moved to a window of its own: of the kind it comes from, as in Firefox.)
+            const given = v => v !== undefined && v !== null
+            const tab = given(d.tabId) ? tabOrThrow(d.tabId) : null
+            if (tab && urls.length) throw new Error("`tabId` may not be used in conjunction with `url`")
+            if (tab && given(d.incognito) && !!d.incognito !== tab.window.privateMode) throw new Error("`incognito` property must match the incognito state of tab")
             // A window of the extension's own (a popup, or what was once a panel): bare, for one
             // page (BrowserWindow.popupType).
-            const popup = ["popup", "panel", "detached_panel"].includes(d.type) && urls.length === 1
-            const w = newWindow({urls: urls, container: d.container, privateMode: d.incognito, empty: urls.length === 0 && d.tabId !== undefined, popup: popup, size: [d.width || 0, d.height || 0]})
-            if (d.tabId !== undefined) { const t = findTab(d.tabId); if (t) w.openTab(t.url, {container: t.container}) ; if (t) t.close() }
+            const popup = ["popup", "panel", "detached_panel"].includes(d.type) && (urls.length === 1 || !!tab)
+            const w = newWindow({urls: urls, container: d.container, privateMode: tab ? tab.window.privateMode : d.incognito, empty: !!tab, popup: popup, size: [d.width || 0, d.height || 0]})
+            if (tab) { tab.window.moveTabToWindow(tab.tabId, w, -1); w.setCurrentIndex(0) }
             if (d.left !== undefined) w.x = d.left
             if (d.top !== undefined) w.y = d.top
             if (d.state === "maximized") w.showMaximized()
-            if (d.state === "fullscreen") w.showFullScreen()
+            if (d.state === "fullscreen") w.goFullScreen()
             return w.extInfo(true)
         }
         case "windows.update": {
@@ -1447,7 +1549,7 @@ QtObject {
             if (d.state === "minimized") w.showMinimized()
             if (d.state === "maximized") w.showMaximized()
             if (d.state === "normal") w.showNormal()
-            if (d.state === "fullscreen") w.showFullScreen()
+            if (d.state === "fullscreen") w.goFullScreen()
             if (d.width) w.width = d.width
             if (d.height) w.height = d.height
             if (d.left !== undefined) w.x = d.left
@@ -1473,18 +1575,34 @@ QtObject {
             return null
         }
         case "sidebar.open": case "sidebar.toggle": case "sidebar.close": case "sidebar.isOpen": {
-            const w = currentWindowFor()
-            if (method === "sidebar.isOpen") return w.sidebarExtension === ext
-            if (method === "sidebar.close" || (method === "sidebar.toggle" && w.sidebarExtension === ext)) w.showSidebar("")
-            else w.showSidebar("ext:" + ext)
+            // (No window it may see: none is made for the question.)
+            if (_extWindows().length === 0 && (method === "sidebar.isOpen" || method === "sidebar.close")) return method === "sidebar.isOpen" ? false : null
+            const w = currentWindowFor(), open = w.sidebarExtension === ext
+            if (method === "sidebar.isOpen") return open
+            if (method === "sidebar.open" || (method === "sidebar.toggle" && !open)) w.showSidebar("ext:" + ext)
+            else if (open) w.showSidebar("")
             return null
         }
         case "notifications.create": {
+            // (One of the same id takes the place of the one there is, which isn't said to be closed.)
+            const key = ext + "\n" + a.id, before = _extNotices[key]
+            delete _extNotices[key]
+            if (before) before.close()
             // (With whose it is: it looks like Kite's own otherwise.)
-            showNotification(a.options.title || a.name, (a.options.title ? a.name + "\n" : "") + (a.options.message || ""), a.options.iconUrl, () => {
+            const shown = showNotification(a.options.title || a.name, (a.options.title ? a.name + "\n" : "") + (a.options.message || ""), a.options.iconUrl, () => {
                 Extensions.browserEvent("notificationClicked", JSON.stringify({ext: ext, id: a.id}))
-            }, () => Extensions.browserEvent("notificationClosed", JSON.stringify({ext: ext, id: a.id, byUser: true})))
+            }, () => {
+                if (_extNotices[key] !== shown) return
+                delete _extNotices[key]
+                Extensions.browserEvent("notificationClosed", JSON.stringify({ext: ext, id: a.id, byUser: true}))
+            })
+            _extNotices[key] = shown
             return a.id
+        }
+        case "notifications.clear": {
+            const shown = _extNotices[ext + "\n" + a.id]
+            if (shown) shown.close()
+            return !!shown
         }
         case "permissions.request":
             dialog(_permissionComp).ask(a, ok => {
@@ -1521,16 +1639,22 @@ QtObject {
             if (a.tabId !== undefined) tabOrThrow(a.tabId).load(url); else openUrl(url, where, currentWindowFor())
             return null
         }
+        // (`a`: the place among the closed tabs or windows, from the runtime.)
         case "sessions.restore": {
-            const t = Browser.popClosedTab(0)
-            const tab = JSON.parse(t)
-            if (tab && tab.url) return currentWindowFor().restoreTab(tab).extInfo()
-            return null
+            if (a.window !== undefined) {
+                const saved = JSON.parse(Browser.popClosedWindow(a.window))
+                if (!saved) throw new Error("Could not restore object using ID")
+                return {lastModified: a.lastModified, window: restoreWindow(saved).extInfo(true)}
+            }
+            const tab = JSON.parse(Browser.popClosedTab(a.tab))
+            if (!tab || !tab.url) throw new Error("Could not restore object using ID")
+            return {lastModified: a.lastModified, tab: currentWindowFor().restoreTab(tab).extInfo()}
         }
         case "clipboard.setImageData": return null
         case "identity.launchWebAuthFlow":
             ensureQt()
-            authFlow.start(a, url => reply(true, url), err => reply(false, err))
+            // (With a parent, or it is JavaScript's to clear away while the user signs in.)
+            _authComp.createObject(app, {profile: profile}).start(a, url => reply(true, url), err => reply(false, err))
             return undefined
         }
         throw new Error(method + " is not supported by Kite yet")
@@ -1542,38 +1666,51 @@ QtObject {
         visible: false
         width: 400; height: 300
         title: "Kite extension background pages"
-        property var pages: []
+        // Only what is new, or begun anew (after an update, say: `run`), is loaded: the pages
+        // of the others hold what they are at, such as a password manager's open vault.
         function reload() {
             const list = JSON.parse(Extensions.backgroundPages())
             // (Extensions' background pages are QtWebEngine's.)
             if (list.length) app.ensureQt()
-            pages = list
+            const same = (a, b) => a.ext === b.ext && a.run === b.run && a.address === b.address
+            for (let i = bgPages.count - 1; i >= 0; --i) if (!list.some(p => same(p, bgPages.get(i)))) bgPages.remove(i)
+            for (const p of list) {
+                let there = false
+                for (let i = 0; i < bgPages.count; ++i) there = there || same(p, bgPages.get(i))
+                if (!there) bgPages.append(p)
+            }
         }
+        function restart() { bgPages.clear(); reload() }
+        ListModel { id: bgPages }
         Repeater {
-            model: bgWin.pages
+            model: bgPages
             delegate: WebEngineView {
                 // A local file may not read other local files (Chrome's default; Qt's is on).
                 settings.localContentCanAccessFileUrls: false
-                required property var modelData
+                required property string ext
+                required property int run
+                required property string name
+                required property string address
                 width: 400; height: 300
                 profile: app.profile
-                url: modelData.url
+                url: address
                 settings.localContentCanAccessRemoteUrls: true
                 // (As in ExtensionPopup. A background page is never in front, so it copies and
                 // reads the old way, execCommand, which only these two settings allow.)
                 settings.javascriptCanAccessClipboard: true
-                settings.javascriptCanPaste: Extensions.urlHasPermission(modelData.url, "clipboardRead")
+                settings.javascriptCanPaste: Extensions.urlHasPermission(address, "clipboardRead")
                 onPermissionRequested: permission => ExtCall.refuseClipboard(permission, WebEnginePermission.PermissionType.ClipboardReadWrite)
                 webChannel: WebChannel { registeredObjects: [bgBridge.channel] }
                 // (As in ExtensionPopup: a background page stays the extension's.)
-                onNavigationRequested: request => { if (request.isMainFrame && !ExtCall.staysHome(request.url.toString(), modelData.url)) request.reject() }
+                onNavigationRequested: request => { if (request.isMainFrame && !ExtCall.staysHome(request.url.toString(), address)) request.reject() }
                 id: bgView
                 ExtBridge {
-                    id: bgBridge; viewKey: "bg:" + modelData.ext; viewKind: "background"
+                    // (By its run, as the page before may end only after this one is there.)
+                    id: bgBridge; viewKey: "bg:" + bgView.ext + ":" + bgView.run; viewKind: "background"
                     onCalled: (token, ctx, method, args, callId) => Extensions.call(viewKey, tabId, windowId, ExtCall.documentOf(bgView), token, ctx, method, args, callId)
                 }
-                onJavaScriptConsoleMessage: (level, message, line, source) => app.logConsole(true, modelData.name, level, message, source, line)
-                onRenderProcessTerminated: (status, code) => { console.warn("Background page of " + modelData.name + " crashed; reloading"); reload() }
+                onJavaScriptConsoleMessage: (level, message, line, source) => app.logConsole(true, name, level, message, source, line)
+                onRenderProcessTerminated: (status, code) => { console.warn("Background page of " + name + " crashed; reloading"); reload() }
             }
         }
     }
@@ -1636,7 +1773,9 @@ QtObject {
     function retryDownload(id) {
         const failed = failedDownloads[id]
         const rec = failed ? null : JSON.parse(Browser.downloads()).find(r => r.id === id)
-        const w = activeWindow || windows[0]
+        // (Of the kind it was begun in: a private window's is fetched by no other, nor the
+        // other way round.)
+        const w = rec ? browserWindowFor({privateMode: !!rec.private}) : activeWindow || windows[0]
         // (A plugin's: by that plugin, or not at all. Its address is no file's.)
         const by = failed ? failed.by : rec ? rec.by : ""
         if (by && !pluginAppItem(by)) {
@@ -1970,8 +2109,6 @@ QtObject {
     property Component _mediaSaverComp: Component { MediaSaver {} }
     property var mediaSaver: null
     function saveMedia(profile, items) {
-        // (Saved through a QtWebEngine view of the page's profile: kweb's pages have none.)
-        if (!profile) profile = profileFor(false, "")
         if (!mediaSaver) {
             mediaSaver = _mediaSaverComp.createObject(app, {app: app})
             mediaSaver.finished.connect((saved, failed, folder, quiet) => {
@@ -2038,6 +2175,9 @@ QtObject {
         n.sendEvent()
         return n
     }
+
+    // Extensions' notifications that are there, by the extension and the id it gave them.
+    property var _extNotices: ({})
 
     // The notifications of sites' service workers, which belong to no page: by their number,
     // until they are gone. (KwebPage.qml has those of pages.)
@@ -2142,7 +2282,6 @@ QtObject {
     function unlockPasswords(cb) { dialog(_masterPasswordComp).ask(cb || (() => {})) }
     property var optionsDialog: null
     property Component _optionsComp: Component { ExtensionOptionsDialog {} }
-    property var authFlow: null
     property Component _authComp: Component { AuthFlow {} }
 
     property Component libraryComponent: Component { LibraryWindow {} }
@@ -2166,7 +2305,7 @@ QtObject {
         return w
     }
     function showLibrary(page) { return showSingleton("library", libraryComponent, {page: page || "history"}) }
-    function showBlockedRequests(host) { return showSingleton("blocked", blockedComponent, {host: host}) }
+    function showBlockedRequests(host, inPrivate) { return showSingleton("blocked", blockedComponent, {host: host, inPrivate: inPrivate}) }
     // What a tab's page is made of, and what its site may do; `section`: "general",
     // "media", "permissions" or "security". One window, for the tab asked about last.
     function showPageInfo(tab, section) { return showSingleton("pageInfo", pageInfoComponent, {tab: tab, section: section || "general"}) }

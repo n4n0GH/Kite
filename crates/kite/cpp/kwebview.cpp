@@ -1,5 +1,6 @@
 // A page shown by kweb as a Qt Quick item: see kwebview.h.
 #include "kwebview.h"
+#include "kitebuf.h"
 #include "access.h"
 
 #include <QElapsedTimer>
@@ -53,8 +54,6 @@
 #include <utility>
 
 extern "C" {
-struct KiteBuf { unsigned char *ptr; size_t len; size_t cap; };
-void kite_buf_free(KiteBuf b);
 int kweb_available();
 void kweb_shutdown();
 KwebHandle *kweb_view_new(const char *url, quint32 width, quint32 height, float scale, int dark, int privateBrowsing, const char *container, void (*notify)(void *), void *ctx);
@@ -75,10 +74,7 @@ void kweb_view_resize(KwebHandle *view, quint32 width, quint32 height, float sca
 void kweb_view_set_screen(KwebHandle *view, const qint32 *screen, const qint32 *window);
 void kweb_view_set_frame_rate(KwebHandle *view, double hz);
 void kweb_view_set_device(KwebHandle *view, const char *userAgent, int touch);
-int kweb_download_accept(quint64 id, const char *path);
 void kweb_download_cancel(quint64 id);
-int kweb_download_state(quint64 id, qint64 *received, qint64 *total);
-void kweb_download_forget(quint64 id);
 void kweb_view_set(KwebHandle *view, int what, int on);
 void kweb_view_set_tab(KwebHandle *view, qint64 tab);
 void kweb_view_answer_permission(KwebHandle *view, quint64 id, int granted);
@@ -113,6 +109,7 @@ void kweb_set_accent(const char *color);
 void kweb_set_interface_font(const char *family);
 void kweb_set_date_formats(const char *date, const char *time, const char *months, const char *am, const char *pm, const char *week);
 void kweb_view_answer_clipboard_read(KwebHandle *view, quint64 id, int allowed);
+void kweb_view_held(KwebHandle *view, quint32 qtModifiers, quint32 buttons);
 void kweb_view_mouse_move(KwebHandle *view, float x, float y);
 void kweb_view_mouse_left(KwebHandle *view);
 void kweb_view_drag_enter(KwebHandle *view, float x, float y, quint64 source, const char *items, const char *effectAllowed, int proposed);
@@ -608,15 +605,17 @@ void KwebView::start()
     if (m_adopt.isEmpty() && m_url.isEmpty()) return;
     kite_cpp_before_kweb();
     const qreal s = scale();
-    if (!m_adopt.isEmpty()) {
-        m_view = kweb_view_adopt(m_adopt.toULongLong(), notifyView, this);
+    const bool adopts = !m_adopt.isEmpty();
+    if (adopts) {
+        // (It is good for this once: a view made in place of this one goes by the address.)
+        m_view = kweb_view_adopt(std::exchange(m_adopt, QString()).toULongLong(), notifyView, this);
         if (m_view) kweb_view_resize(m_view, quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s));
     } else {
         m_view = kweb_view_new(m_url.toString(QUrl::FullyEncoded).toUtf8().constData(), quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s), m_dark, m_private, m_container.toUtf8().constData(), notifyView, this);
     }
     if (!m_view) return;
     // (A view made for an address is on its way there; one adopted says so itself.)
-    if (m_adopt.isEmpty() && asksServer(m_url, QUrl())) setNavigating(m_url);
+    if (!adopts && asksServer(m_url, QUrl())) setNavigating(m_url);
     tellScreen();
     if (!m_deviceUserAgent.isEmpty() || m_touchScreen) tellDevice();
     if (!qFuzzyCompare(m_zoom, 1.0)) kweb_view_zoom(m_view, float(m_zoom));
@@ -640,9 +639,63 @@ void KwebView::setNavigating(const QUrl &to)
     const bool wasLoading = loading();
     const int wasProgress = loadProgress();
     m_navigatingUrl = to;
+    m_addressComes = !to.isEmpty() && to != m_url;
     Q_EMIT navigatingUrlChanged();
     if (loadProgress() != wasProgress) Q_EMIT loadProgressChanged();
     if (loading() != wasLoading) Q_EMIT loadingChanged();
+}
+
+static bool isEmptyPage(const QUrl &url)
+{
+    return url.isEmpty() || url == QUrl(QStringLiteral("about:blank"));
+}
+
+// How far the load of the page is, as the engine tells it: "started", "showing" (there is
+// something to see), or that it has ended.
+void KwebView::loadState(const QString &state)
+{
+    // (Its address never came: it is the one that is shown.)
+    const bool waited = m_startWaits;
+    m_startWaits = false;
+    if (waited && state != QLatin1String("started")) loadState(QStringLiteral("started"));
+    const bool started = state == QLatin1String("started");
+    const bool showing = state == QLatin1String("showing");
+    // The load of the engine's page for a crashed one is no load of the tab's: it
+    // would take the tab's word of the crash away the moment it was put up.
+    const bool busy = started || showing;
+    if (m_crashPage) { if (!busy) afterCrash(); return; }
+    const bool wasLoading = loading();
+    const int wasProgress = loadProgress();
+    // (The page that was on its way has come. An end, of the page before's
+    // load, leaves the one on its way as it is; so does the empty page a new
+    // view starts with, whose load is told after the navigation away from it.)
+    const bool blank = isEmptyPage(m_url);
+    if (busy && !blank) m_wanted.clear();
+    if (busy && !blank && !m_navigatingUrl.isEmpty()) { m_navigatingUrl = QUrl(); Q_EMIT navigatingUrlChanged(); }
+    m_progress = started ? 10 : showing ? 60 : 100;
+    if (loadProgress() != wasProgress) Q_EMIT loadProgressChanged();
+    if (started && m_crashed) { m_crashed = false; Q_EMIT crashedChanged(); }
+    if (busy != m_loading) {
+        m_loading = busy;
+        if (loading() != wasLoading) Q_EMIT loadingChanged();
+        // (The page before's icon is not this one's: it says so if it has one.)
+        if (busy) m_icon = QUrl();
+        if (busy) setAutoplayBlocked(false);
+        // (The load that failed is that of the engine's page for it, which has
+        // now ended: see "loadfailed" below.)
+        // Only if that page is the one shown: one left meanwhile for another
+        // address has nothing to say about what is there now.
+        const bool failed = !busy && !m_failedUrl.isEmpty() && QUrl(m_failedUrl) == m_url;
+        if (busy) Q_EMIT loadStarted(m_url);
+        else Q_EMIT loadFinished(m_url, failed);
+        if (!busy && !m_failedUrl.isEmpty()) {
+            const QString url = m_failedUrl, reason = m_failedReason;
+            m_failedUrl.clear();
+            if (failed) Q_EMIT loadFailed(url, m_failedCertificate, reason, m_failedWaited, m_failedFingerprint, m_failedOverridable);
+        }
+    } else if (loading() != wasLoading) {
+        Q_EMIT loadingChanged();
+    }
 }
 
 // Whether loading `url` in a view that shows `shown` asks a server for a page: a web
@@ -668,7 +721,8 @@ void KwebView::letGo()
     m_gpuImage = {};   // (The view's, gone with it.)
     m_frame = QImage();
     m_frameNew = false;
-    m_callbacks.clear();
+    m_fingers.clear();
+    for (const QJSValue &callback : std::exchange(m_callbacks, {})) noAnswer(callback);
     // (Its history was the view's.)
     if (m_canGoBack) { m_canGoBack = false; Q_EMIT canGoBackChanged(); }
     if (m_canGoForward) { m_canGoForward = false; Q_EMIT canGoForwardChanged(); }
@@ -1014,7 +1068,10 @@ void KwebView::answerDialog(const QString &id, bool accepted, const QString &tex
 
 void KwebView::printToPdf(const QString &path, const QVariantMap &settings, const QString &asked)
 {
-    if (!m_view) return;
+    if (!m_view) {
+        QMetaObject::invokeMethod(this, [this, path] { Q_EMIT pdfPrintingFinished(path, false); }, Qt::QueuedConnection);
+        return;
+    }
     const QByteArray to = path.toUtf8();
     kweb_view_print(m_view, to.constData(), QJsonDocument(QJsonObject::fromVariantMap(settings)).toJson(QJsonDocument::Compact).constData(), asked.toULongLong());
 }
@@ -1045,46 +1102,53 @@ void KwebView::answerFiles(const QString &id, const QVariant &paths)
     kweb_view_answer_files(m_view, id.toULongLong(), QJsonDocument(list).toJson(QJsonDocument::Compact).constData());
 }
 
+// Whoever asks for something of the page gets an answer, if only that there is none
+// (`undefined`): without a view, or when the view goes before the page has answered.
+void KwebView::noAnswer(const QJSValue &callback)
+{
+    if (callback.isCallable()) QMetaObject::invokeMethod(this, [callback] { callback.call(); }, Qt::QueuedConnection);
+}
+
 void KwebView::runJavaScript(const QString &code, const QJSValue &a, const QJSValue &b)
 {
-    if (!m_view) return;
+    const QJSValue callback = b.isCallable() ? b : a;
+    if (!m_view) { noAnswer(callback); return; }
     const quint32 world = a.isNumber() ? quint32(qMax(0, a.toInt())) : 0;
     const quint64 id = kweb_view_evaluate(m_view, code.toUtf8().constData(), world, 0);
-    const QJSValue callback = b.isCallable() ? b : a;
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
 
 void KwebView::runFormatted(const QString &code, int formatWorld, const QJSValue &callback)
 {
-    if (!m_view) return;
+    if (!m_view) { noAnswer(callback); return; }
     const quint64 id = kweb_view_evaluate_formatted(m_view, code.toUtf8().constData(), quint32(qMax(1, formatWorld)));
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
 
 void KwebView::runInDocument(const QString &code, int world, const QString &document, const QJSValue &callback)
 {
-    if (!m_view) return;
+    if (!m_view) { noAnswer(callback); return; }
     const quint64 id = kweb_view_evaluate_in_document(m_view, code.toUtf8().constData(), quint32(qMax(0, world)), document.toUtf8().constData());
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
 
 void KwebView::listFrames(const QJSValue &callback)
 {
-    if (!m_view) { if (callback.isCallable()) callback.call(); return; }
+    if (!m_view) { noAnswer(callback); return; }
     const quint64 id = kweb_view_list_frames(m_view);
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
 
 void KwebView::fillFields(const QString &document, const QString &fields, const QJSValue &callback)
 {
-    if (!m_view) return;
+    if (!m_view) { noAnswer(callback); return; }
     const quint64 id = kweb_view_fill_fields(m_view, document.toUtf8().constData(), fields.toUtf8().constData());
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
 
 void KwebView::runInFrames(const QString &code, int world, const QJSValue &callback)
 {
-    if (!m_view) return;
+    if (!m_view) { noAnswer(callback); return; }
     const quint64 id = kweb_view_evaluate(m_view, code.toUtf8().constData(), quint32(qMax(0, world)), 1);
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
@@ -1156,6 +1220,19 @@ void KwebView::itemChange(ItemChange change, const ItemChangeData &value)
         else if (value.boolValue) start();
         break;
     case ItemSceneChange:
+        // (On another screen, or one whose rate is set anew: its size and its rate. On
+        // Wayland the window doesn't know that it was moved.)
+        disconnect(m_onScreen);
+        disconnect(m_screenRate);
+        if (value.window) {
+            const auto onScreen = [this](QScreen *screen) {
+                disconnect(m_screenRate);
+                if (screen) m_screenRate = connect(screen, &QScreen::refreshRateChanged, this, &KwebView::tellScreen);
+            };
+            onScreen(value.window->screen());
+            m_onScreen = connect(value.window, &QWindow::screenChanged, this, [this, onScreen](QScreen *screen) { onScreen(screen); tellScreen(); });
+        }
+        [[fallthrough]];
     case ItemDevicePixelRatioHasChanged:
         // (After the change has settled: the new window isn't the item's yet.)
         QMetaObject::invokeMethod(this, [this] { resizeView(); }, Qt::QueuedConnection);
@@ -1173,6 +1250,7 @@ void KwebView::pump()
     kite_buf_free(buf);
     bool frame = false;
     for (const QJsonValue &value : events) {
+        if (!m_view) return;   // (One of them had the view let go of.)
         const QJsonObject e = value.toObject();
         const QString t = e.value(QLatin1String("t")).toString();
         // (KWEB_TRACE_EVENTS: what each view is told, in order, for telling why one shows what it does.)
@@ -1196,6 +1274,11 @@ void KwebView::pump()
             const QUrl url(e.value(QLatin1String("url")).toString());
             m_shownAPage = true;
             if (url != m_url) { m_url = url; Q_EMIT urlChanged(); }
+            // (The empty page a new view starts with is not the one on its way.)
+            if (!isEmptyPage(url) || url == m_navigatingUrl) {
+                m_addressComes = false;
+                if (m_startWaits) loadState(QStringLiteral("started"));
+            }
         } else if (t == QLatin1String("title")) {
             const QString title = e.value(QLatin1String("title")).toString();
             // (Not the title of the engine's page for a crashed one: the tab keeps its page's.)
@@ -1212,44 +1295,11 @@ void KwebView::pump()
             else m_wanted.clear();
             setNavigating(QUrl(e.value(QLatin1String("url")).toString()));
         } else if (t == QLatin1String("load")) {
+            // (Told by the page's own thread, and its address by another: a start may come first,
+            // while `m_url` is still the page's before.)
             const QString state = e.value(QLatin1String("state")).toString();
-            const bool started = state == QLatin1String("started");
-            const bool showing = state == QLatin1String("showing");
-            // The load of the engine's page for a crashed one is no load of the tab's: it
-            // would take the tab's word of the crash away the moment it was put up.
-            const bool busy = started || showing;
-            if (m_crashPage) { if (!busy) afterCrash(); continue; }
-            const bool wasLoading = loading();
-            const int wasProgress = loadProgress();
-            // (The page that was on its way has come. An end, of the page before's
-            // load, leaves the one on its way as it is; so does the empty page a new
-            // view starts with, whose load is told after the navigation away from it.)
-            const bool blank = m_url.isEmpty() || m_url == QUrl(QStringLiteral("about:blank"));
-            if (busy && !blank) m_wanted.clear();
-            if (busy && !blank && !m_navigatingUrl.isEmpty()) { m_navigatingUrl = QUrl(); Q_EMIT navigatingUrlChanged(); }
-            m_progress = started ? 10 : showing ? 60 : 100;
-            if (loadProgress() != wasProgress) Q_EMIT loadProgressChanged();
-            if (started && m_crashed) { m_crashed = false; Q_EMIT crashedChanged(); }
-            if (busy != m_loading) {
-                m_loading = busy;
-                if (loading() != wasLoading) Q_EMIT loadingChanged();
-                // (The page before's icon is not this one's: it says so if it has one.)
-                if (busy) m_icon = QUrl();
-                if (busy) setAutoplayBlocked(false);
-                if (busy) Q_EMIT loadStarted(m_url);
-                else Q_EMIT loadFinished(m_url);
-                // (The load that failed is that of the engine's page for it, which has
-                // now ended: see "loadfailed" below.)
-                // Only if that page is the one shown: one left meanwhile for another
-                // address has nothing to say about what is there now.
-                if (!busy && !m_failedUrl.isEmpty()) {
-                    const QString url = m_failedUrl, reason = m_failedReason;
-                    m_failedUrl.clear();
-                    if (QUrl(url) == m_url) Q_EMIT loadFailed(url, m_failedCertificate, reason, m_failedWaited, m_failedFingerprint, m_failedOverridable);
-                }
-            } else if (loading() != wasLoading) {
-                Q_EMIT loadingChanged();
-            }
+            if (state == QLatin1String("started") && m_addressComes && !m_crashPage) m_startWaits = true;
+            else loadState(state);
         } else if (t == QLatin1String("hover")) {
             Q_EMIT linkHovered(QUrl(e.value(QLatin1String("url")).toString()));
         } else if (t == QLatin1String("tooltip")) {
@@ -1295,7 +1345,7 @@ void KwebView::pump()
             // The engine says so as it starts on the page it shows in the failed one's
             // place, before that page's load is told as started: said on at once, the
             // start that follows would read as a new load and take the word back. It
-            // is kept until that load has ended (above); with no load to wait for, now.
+            // is kept until that load has ended (above).
             m_failedUrl = e.value(QLatin1String("url")).toString();
             m_failedCertificate = e.value(QLatin1String("certificate")).toBool();
             m_failedFingerprint = e.value(QLatin1String("fingerprint")).toString();
@@ -1465,6 +1515,7 @@ void KwebView::pump()
             // After "crashed": no page of the engine's comes, and the view takes no address.
             m_gone = true;
             m_crashComes = false;
+            m_startWaits = false;
             if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
             setNavigating(QUrl());
             if (m_loading) { m_loading = false; Q_EMIT loadingChanged(); }
@@ -1841,9 +1892,27 @@ void KwebView::dropEvent(QDropEvent *event)
     m_dropAnswer = Qt::IgnoreAction;
 }
 
+// The engine takes the keys and buttons held from the last key and button that any page got:
+// a Ctrl let go of in the find bar was still held for it, and a click opened a new tab. So it
+// is told whenever they are not what it has. `before`: the button this event is about, as it
+// was before it.
+static int s_heldKeys = 0;
+static Qt::MouseButtons s_heldButtons = Qt::NoButton;
+void KwebView::tellHeld(Qt::KeyboardModifiers modifiers, Qt::MouseButton button, bool down)
+{
+    if (!m_view) return;
+    const int keys = int(modifiers & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
+    const Qt::MouseButtons now = m_touchScreen ? Qt::NoButton : QGuiApplication::mouseButtons();
+    const Qt::MouseButtons before = m_touchScreen ? now : (now & ~Qt::MouseButtons(button)) | (down ? Qt::NoButton : button);
+    if (keys != s_heldKeys || before != s_heldButtons) kweb_view_held(m_view, quint32(keys), quint32(before));
+    s_heldKeys = keys;
+    s_heldButtons = down ? before | button : before & ~Qt::MouseButtons(button);
+}
+
 void KwebView::button(QMouseEvent *event, bool down)
 {
     if (!m_view) return;
+    tellHeld(event->modifiers(), event->button(), down);
     const QPointF p = event->position() * scale();
     kweb_view_mouse_button(m_view, float(p.x()), float(p.y()), int(event->button()), down);
     event->accept();
@@ -1858,6 +1927,7 @@ bool KwebView::finger(QMouseEvent *event, int phase)
     if (phase == 0 && event->button() != Qt::LeftButton) return false;
     if (phase != 0 && !m_finger) return phase == 1;   // (the pointer without a finger down: nothing)
     if (phase == 2 && event->button() != Qt::LeftButton) return false;
+    tellHeld(event->modifiers());
     const QPointF p = event->position() * scale();
     m_finger = phase != 2;
     kweb_view_touch(m_view, 0, phase, float(p.x()), float(p.y()));
@@ -1887,14 +1957,14 @@ void KwebView::mouseReleaseEvent(QMouseEvent *event)
 // counts clicks itself.)
 void KwebView::mouseDoubleClickEvent(QMouseEvent *event)
 {
-    if (finger(event, 0)) return;
-    button(event, true);
+    mousePressEvent(event);
 }
 
 void KwebView::mouseMoveEvent(QMouseEvent *event)
 {
     if (!m_view) return;
     if (finger(event, 1)) return;
+    tellHeld(event->modifiers());
     const QPointF p = event->position() * scale();
     kweb_view_mouse_move(m_view, float(p.x()), float(p.y()));
 }
@@ -1905,6 +1975,7 @@ void KwebView::hoverMoveEvent(QHoverEvent *event)
     // (A touch screen knows of no pointer that is only over it.)
     if (m_touchScreen) return;
     tellPlaceIfMoved();
+    tellHeld(event->modifiers());
     const QPointF p = event->position() * scale();
     kweb_view_mouse_move(m_view, float(p.x()), float(p.y()));
 }
@@ -1916,7 +1987,12 @@ void KwebView::touchEvent(QTouchEvent *event)
         return;
     }
     const bool cancelled = event->type() == QEvent::TouchCancel;
-    if (event->type() == QEvent::TouchBegin) ++m_userActs;
+    if (event->type() == QEvent::TouchBegin) {
+        finishComposing();
+        ++m_userActs;
+        tellPlaceIfMoved();
+    }
+    tellHeld(event->modifiers());
     for (const QEventPoint &point : event->points()) {
         const QPointF p = point.position() * scale();
         int phase;
@@ -1931,9 +2007,28 @@ void KwebView::touchEvent(QTouchEvent *event)
             }
         }
         if (phase == 0) forceActiveFocus(Qt::MouseFocusReason);
+        if (phase < 2) m_fingers.insert(point.id());
+        else m_fingers.remove(point.id());
         kweb_view_touch(m_view, point.id(), phase, float(p.x()), float(p.y()));
     }
     event->accept();
+}
+
+// The mouse or the fingers are another's now (a menu opened, the tab was switched) without
+// having been let go of here. The page is told that a finger is gone; a button's release it
+// sees with the next move (tellHeld).
+void KwebView::mouseUngrabEvent()
+{
+    if (!m_finger) return;
+    m_finger = false;
+    if (m_view) kweb_view_touch(m_view, 0, 3, 0, 0);
+}
+
+void KwebView::touchUngrabEvent()
+{
+    const QSet<int> left = std::exchange(m_fingers, {});
+    for (const int finger : left)
+        if (m_view) kweb_view_touch(m_view, finger, 3, 0, 0);
 }
 
 void KwebView::hoverLeaveEvent(QHoverEvent *)
@@ -1946,6 +2041,7 @@ void KwebView::wheelEvent(QWheelEvent *event)
     if (!m_view) return;
     // Ctrl and the wheel is the window's (zooming).
     if (event->modifiers() & Qt::ControlModifier) { event->ignore(); return; }
+    tellHeld(event->modifiers());
     const QPointF p = event->position() * scale();
     // A wheel says how far it turned, in eighths of a degree: one notch (120) moves the
     // page as far as it does with QtWebEngine, the system's lines of text or what "Mouse
@@ -2004,6 +2100,7 @@ void KwebView::wheelStep()
 void KwebView::key(QKeyEvent *event, bool down)
 {
     if (!m_view) { event->ignore(); return; }
+    s_heldKeys = -1;   // (The engine goes by this key until it is told otherwise.)
     kweb_view_key(m_view, down, event->key(), event->text().toUtf8().constData(), event->nativeScanCode(), quint32(event->modifiers()), event->isAutoRepeat());
     event->accept();
 }
@@ -2174,28 +2271,9 @@ void KwebView::focusOutEvent(QFocusEvent *event)
     if (m_view) kweb_view_set(m_view, 0, 0);
 }
 
-bool KwebView::acceptDownload(const QString &id, const QString &path)
-{
-    return kweb_download_accept(id.toULongLong(), path.toUtf8().constData()) == 1;
-}
-
 void KwebView::cancelDownload(const QString &id)
 {
     kweb_download_cancel(id.toULongLong());
-}
-
-QVariantMap KwebView::downloadState(const QString &id)
-{
-    qint64 received = 0, total = -1;
-    const int state = kweb_download_state(id.toULongLong(), &received, &total);
-    static const char *names[] = {"in_progress", "complete", "failed", "cancelled", "failed_file"};
-    return {{QStringLiteral("received"), received}, {QStringLiteral("total"), total},
-            {QStringLiteral("state"), state >= 0 && state < 5 ? QString::fromLatin1(names[state]) : QStringLiteral("unknown")}};
-}
-
-void KwebView::forgetDownload(const QString &id)
-{
-    kweb_download_forget(id.toULongLong());
 }
 
 KwebVideo::KwebVideo(QQuickItem *parent) : QQuickItem(parent)

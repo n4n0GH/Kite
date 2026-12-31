@@ -30,17 +30,13 @@ fn download_state() -> std::sync::MutexGuard<'static, Download> {
 /// The module that is used, wherever it is from. (Looked for anew: another Kite may have
 /// got one, or another browser.)
 fn used() -> Option<PathBuf> {
-    #[cfg(feature = "kweb")]
     {
         tell_engine();
         kweb::widevine_library()
     }
-    #[cfg(not(feature = "kweb"))]
-    kite_core::widevine::installed().map(|(_, library)| library)
 }
 
 /// kweb looks into Kite's own folder too, and anew.
-#[cfg(feature = "kweb")]
 pub fn tell_engine() {
     match kite_core::widevine::folder() {
         Ok(folder) => kweb::set_widevine_folder(folder),
@@ -110,7 +106,6 @@ pub fn download(changed: impl Fn() + Send + 'static) {
             },
             &STOP,
         );
-        #[cfg(feature = "kweb")]
         tell_engine();
         let error = match result {
             Ok(()) => String::new(),
@@ -136,7 +131,6 @@ pub fn stop() {
 pub fn remove() -> String {
     let removed = kite_core::widevine::remove();
     *download_state() = Download::default();
-    #[cfg(feature = "kweb")]
     tell_engine();
     removed.err().map(|e| format!("{e:#}")).unwrap_or_default()
 }

@@ -67,8 +67,10 @@ jobs:
           # (The first fingerprint is the key's own. Everything is read: a reader
           # that left early would end the step by the writer's failure.)
           got=$(gpg --show-keys --with-colons /tmp/packman.key | awk -F: '$1 == "fpr" && !seen++ { print $10 }')
-          if [[ $got != "$PACKMAN_KEY" ]]; then
-            echo "Packman's key is $got, not the $PACKMAN_KEY expected here." >&2
+          # (And it is the only one: rpm takes every key in the file.)
+          keys=$(gpg --show-keys --with-colons /tmp/packman.key | awk -F: '$1 == "pub" { n++ } END { print n + 0 }')
+          if [[ $got != "$PACKMAN_KEY" || $keys != 1 ]]; then
+            echo "Packman's key is $got ($keys in the file), not the one $PACKMAN_KEY expected here." >&2
             exit 1
           fi
           rpm --import /tmp/packman.key
@@ -115,7 +117,8 @@ jobs:
           # here. Should that ever not hold, the AppImage would quietly play less.
           codecs=$(rpm -qa --qf '%{NAME} %{VERSION} %{VENDOR}\n' 'libavcodec*')
           echo "$codecs"
-          if [[ ${codecs,,} != *packman* ]]; then
+          # (Each of them, should there be two versions.)
+          if [[ -z $codecs ]] || grep -qiv packman <<< "$codecs"; then
             echo "ffmpeg's libavcodec is not Packman's." >&2
             exit 1
           fi

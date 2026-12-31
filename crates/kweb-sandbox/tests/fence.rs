@@ -137,6 +137,11 @@ fn tries(mode: &str, folder: &std::path::Path, outside: &str) {
 
     // The world outside.
     say("not a program", Command::new("/bin/true").status());
+    say("not a pair of sockets that send letters", std::os::unix::net::UnixDatagram::pair());
+    // SAFETY: about a descriptor of this test's own; only numbers are given.
+    say("not a signal to another by way of what is open", call(unsafe { libc::fcntl(one.as_raw_fd(), libc::F_SETOWN, outside) }.into()));
+    // SAFETY: as above.
+    say("may ask how something is open", call(unsafe { libc::fcntl(one.as_raw_fd(), libc::F_GETFL) }.into()));
     say("not another process", {
         // SAFETY: the child only ends.
         let child = unsafe { libc::fork() };

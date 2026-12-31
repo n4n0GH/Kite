@@ -33,7 +33,7 @@ counted=("${packages[@]}" --example shot) result=("${packages[@]}" --bin kite)
 [ -n "$package" ] || result+=(--example shot)
 
 # (The one that comes with rustc first, as it is of the same LLVM.)
-profdata=${LLVM_PROFDATA:-$(find "$(rustc --print sysroot)/lib/rustlib" -name llvm-profdata -type f 2>/dev/null | head -1)}
+profdata=${LLVM_PROFDATA:-$(find "$(rustc --print sysroot)/lib/rustlib" -name llvm-profdata -type f 2>/dev/null | head -1 || true)}
 [ -n "$profdata" ] || profdata=$(command -v llvm-profdata || true)
 [ -n "$profdata" ] || { echo "pgo.sh: no llvm-profdata (LLVM's tools, or: rustup component add llvm-tools)" >&2; exit 1; }
 
@@ -44,10 +44,11 @@ fi
 
 if [ "$step" = all ] || [ "$step" = train ]; then
   echo "== Training"
-  if [ "$speedometer" != none ] && [ ! -e "$speedometer/index.html" ]; then
+  # (Kite's own copy also when speedometer.txt names another commit by now.)
+  if [ "$speedometer" != none ] && { [ ! -e "$speedometer/index.html" ] || { [ -z "${SPEEDOMETER:-}" ] && [ "$(git --git-dir="$speedometer/.git" rev-parse HEAD 2>/dev/null)" != "$commit" ]; }; }; then
     git init -q "$speedometer"
     git -C "$speedometer" fetch -q --depth 1 "$speedometer_url" "$commit"
-    git -C "$speedometer" checkout -q FETCH_HEAD
+    git -C "$speedometer" checkout -qf FETCH_HEAD
   fi
   rm -rf "$out/raw" "$out/site"; mkdir -p "$out/raw" "$out/site"
   ln -s "$PWD/scripts/pgo/pages" "$out/site/pages"
@@ -75,7 +76,8 @@ if [ "$step" = all ] || [ "$step" = train ]; then
     echo "pgo.sh: no training with $1, see $log" >&2; return 1
   }
   jobs=(); for page in document dom drawing data; do draw $page "pages/$page.html" 'document.title == "done"' 'window.trained + " rounds"' 240000 & jobs+=($!); done
-  for job in "${jobs[@]}"; do wait "$job"; done
+  bad=; for job in "${jobs[@]}"; do wait "$job" || bad=1; done
+  [ -z "$bad" ] || exit 1
   [ "$speedometer" = none ] || draw speedometer "speedometer/?startAutomatically=true&iterationCount=2" \
     'document.getElementById("result-number")?.textContent > 0' '"a score of " + document.getElementById("result-number").textContent + " with counters"' 900000
   "$profdata" merge -sparse -o "$out/kite.profdata" "$out/raw"
@@ -91,7 +93,7 @@ if [ "$step" = all ] || [ "$step" = use ]; then
   RUSTFLAGS="$flags -Cprofile-use=$out/kite.profdata -Cllvm-args=-pgo-warn-missing-function=false -Cllvm-args=-pgso-cold-code-only=true" \
     "$cargo" build --release --locked "${result[@]}" --target-dir "$out/use"
   # The engine's crate as the profile and as Kite's symbols name it.
-  crate=$("$profdata" show --all-functions "$out/kite.profdata" | grep -aoE 'Cs[A-Za-z0-9]+_6script3dom4node4node' | sort | uniq -c | sort -rn | awk 'NR == 1 { print $2 }')
+  crate=$("$profdata" show --all-functions "$out/kite.profdata" | grep -aoE 'Cs[A-Za-z0-9]+_6script3dom4node4node' | sort | uniq -c | sort -rn | awk 'NR == 1 { print $2 }' || true)
   if [ -z "$crate" ] || ! grep -aqF "$crate" "$out/use/release/kite"; then
     echo "pgo.sh: Kite's crates are not those of the profile: it was not used" >&2; exit 1
   fi

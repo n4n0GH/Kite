@@ -25,7 +25,10 @@ fn find(name: &str, ext: &str) -> Result<native::Host, String> {
 pub fn run(op: NativeOp) {
     match op {
         NativeOp::Connect { port, ext, host } => {
-            let started = find(&host, &ext).and_then(|h| {
+            let found = find(&host, &ext);
+            // (Held until it is on the list: one that ends at once is taken off it only then.)
+            let mut all = sessions();
+            let started = found.and_then(|h| {
                 let (on_message, on_close) = (port.clone(), port.clone());
                 Session::start(
                     &h,
@@ -43,9 +46,12 @@ pub fn run(op: NativeOp) {
             });
             match started {
                 Ok(session) => {
-                    sessions().get_or_insert_default().insert(port, session);
+                    all.get_or_insert_default().insert(port, session);
                 }
-                Err(error) => apply_effects_async(app().runtime().native_closed(&port, Some(error))),
+                Err(error) => {
+                    drop(all);
+                    apply_effects_async(app().runtime().native_closed(&port, Some(error)));
+                }
             }
         }
         NativeOp::Post { port, message } => {
@@ -65,5 +71,13 @@ pub fn run(op: NativeOp) {
 pub fn send_once(ext: &str, args: &Value) -> Result<Value, String> {
     let name = args["host"].as_str().unwrap_or("");
     let host = find(name, ext)?;
-    native::send_once(&host, ext, &args["message"])
+    // (That it couldn't be started names its path: for the log, as above.)
+    native::send_once(&host, ext, &args["message"]).map_err(|why| {
+        log::warn!("native messaging: {ext} and {name}: {why}");
+        if why.starts_with(&host.path.display().to_string()) {
+            native::denied(name)
+        } else {
+            why
+        }
+    })
 }

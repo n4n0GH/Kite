@@ -1,6 +1,6 @@
-// Printing: Qt's print dialog, then the page as a PDF made by Chromium for the
-// chosen paper (Main.qml), which goes to CUPS with lp or lpr. QtWebEngine's QML view
-// has no way to print to a printer itself; this keeps the text sharp too.
+// Printing: Qt's print dialog, then the page as a PDF made by its engine (either of
+// them) for the chosen paper (Main.qml), which goes to CUPS with lp or lpr. QtWebEngine's
+// QML view has no way to print to a printer itself; this keeps the text sharp too.
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -14,6 +14,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QPrinter>
+#include <QSaveFile>
 #include <QProcess>
 #include <QPointer>
 #include <QTemporaryDir>
@@ -21,14 +22,23 @@
 #include <QWindow>
 #include <QtPrintSupport/qprintengine.h>
 #include <langinfo.h>
+#include <utility>
 
 extern "C" void kite_print_chosen(const char *json);
 extern "C" void kite_print_done(int ok, const char *message);
 
-// The choice between the dialog and the PDF being ready.
-static QPrinter *g_printer = nullptr;
-static QTemporaryDir *g_tempDir = nullptr;
-static QString g_title;
+// A print job: from the dialog, which it belongs to, until its PDF is sent off or saved.
+// (Each has its own: another can be asked for while lp still sends the one before.)
+struct PrintJob : QObject {
+    QPrinter printer{QPrinter::HighResolution};
+    QTemporaryDir dir;   // (Only the user can read it. Goes with the PDF.)
+    QString title;
+    // The user accepted the dialog's panel of paper and margins.
+    bool panelAccepted = false;
+    QString pdf() const { return dir.filePath(QStringLiteral("page.pdf")); }
+};
+// The one whose PDF is being made (Main.qml holds back another until it is).
+static PrintJob *g_making = nullptr;
 
 // What Kite offers instead of the driver's defaults: the paper of the user's
 // locale (LC_PAPER; generic drivers say Letter wherever they are), and half-inch
@@ -48,17 +58,15 @@ static const double kMarginMm = 12.7;
 // made when first opened. So: this fills that panel in when it appears (found
 // by Qt's names for its fields; with other names it just shows the driver's),
 // and notes when it is accepted, which is when its values are the user's.
-static bool g_panelAccepted = false;
-static void watchPropertiesPanel(QPrintDialog *dialog)
+static void watchPropertiesPanel(QPrintDialog *dialog, PrintJob *job)
 {
-    g_panelAccepted = false;
     auto *timer = new QTimer(dialog);
     timer->setInterval(50);
-    QObject::connect(timer, &QTimer::timeout, dialog, [dialog, last = QPointer<QComboBox>(), seen = QSet<QDialog *>()]() mutable {
+    QObject::connect(timer, &QTimer::timeout, dialog, [dialog, job, last = QPointer<QComboBox>(), seen = QSet<QDialog *>()]() mutable {
         for (QDialog *panel : dialog->findChildren<QDialog *>()) {
             if (seen.contains(panel)) continue;
             seen.insert(panel);
-            QObject::connect(panel, &QDialog::accepted, dialog, [] { g_panelAccepted = true; });
+            QObject::connect(panel, &QDialog::accepted, dialog, [job] { job->panelAccepted = true; });
         }
         auto *sizes = dialog->findChild<QComboBox *>(QStringLiteral("pageSizeCombo"));
         if (!sizes || sizes == last) return;
@@ -74,44 +82,42 @@ static void watchPropertiesPanel(QPrintDialog *dialog)
     timer->start();
 }
 
-static void finishJob()
-{
-    delete g_printer;
-    g_printer = nullptr;
-    delete g_tempDir; // (with the PDF)
-    g_tempDir = nullptr;
-}
-
 extern "C" void kite_cpp_print_dialog(const char *title)
 {
-    finishJob();
-    g_title = QString::fromUtf8(title);
-    g_printer = new QPrinter(QPrinter::HighResolution);
-    g_printer->setDocName(g_title);
-    auto *dialog = new QPrintDialog(g_printer);
-    dialog->setWindowTitle(QStringLiteral("Print — %1").arg(g_title));
+    auto *job = new PrintJob;
+    job->title = QString::fromUtf8(title);
+    job->printer.setDocName(job->title);
+    auto *dialog = new QPrintDialog(&job->printer);
+    job->setParent(dialog);
+    dialog->setWindowTitle(QStringLiteral("Print — %1").arg(job->title));
     dialog->setOption(QAbstractPrintDialog::PrintToFile, true);
     dialog->setOption(QAbstractPrintDialog::PrintPageRange, true);
     dialog->setOption(QAbstractPrintDialog::PrintCollateCopies, true);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     QWindow *from = QGuiApplication::focusWindow();
-    QObject::connect(dialog, &QDialog::finished, dialog, [](int result) {
+    QObject::connect(dialog, &QDialog::finished, dialog, [job](int result) {
         if (result != QDialog::Accepted) {
-            finishJob();
             kite_print_chosen("");
             return;
         }
-        g_tempDir = new QTemporaryDir(); // (only the user can read it)
+        job->setParent(nullptr);
+        delete std::exchange(g_making, job);
+        QPrinter &printer = job->printer;
         // Nothing was chosen (the panel unopened, or cancelled): Kite's defaults
         // apply, as the panel would have shown.
-        if (!g_panelAccepted) {
-            g_printer->setPageSize(localePaper(g_printer->pageLayout().pageSize()));
-            g_printer->setPageMargins(QMarginsF(kMarginMm, kMarginMm, kMarginMm, kMarginMm), QPageLayout::Millimeter);
+        if (!job->panelAccepted) {
+            printer.setPageSize(localePaper(printer.pageLayout().pageSize()));
+            printer.setPageMargins(QMarginsF(kMarginMm, kMarginMm, kMarginMm, kMarginMm), QPageLayout::Millimeter);
         }
-        const QPageLayout layout = g_printer->pageLayout();
+        const QPageLayout layout = printer.pageLayout();
         const QPageSize::PageSizeId size = layout.pageSize().id();
         const QMarginsF margins = layout.margins(QPageLayout::Millimeter);
-        QJsonObject o{{QStringLiteral("path"), g_tempDir->filePath(QStringLiteral("page.pdf"))},
+        // (Of a file only the pages asked for are written; a printer is told them, below.)
+        QJsonArray pages;
+        if (!printer.outputFileName().isEmpty())
+            for (const QPageRanges::Range &range : printer.pageRanges().toRangeList()) pages.append(QJsonArray{range.from, range.to});
+        QJsonObject o{{QStringLiteral("path"), job->pdf()},
+                      {QStringLiteral("pages"), pages},
                       {QStringLiteral("margins"), QJsonArray{margins.top(), margins.right(), margins.bottom(), margins.left()}},
                       {QStringLiteral("pageSize"), int(size == QPageSize::Custom ? QPageSize::A4 : size)},
                       {QStringLiteral("landscape"), layout.orientation() == QPageLayout::Landscape},
@@ -119,21 +125,22 @@ extern "C" void kite_cpp_print_dialog(const char *title)
                       // have margins of its own where the user has chosen none.)
                       {QStringLiteral("width"), layout.fullRect(QPageLayout::Millimeter).width()},
                       {QStringLiteral("height"), layout.fullRect(QPageLayout::Millimeter).height()},
-                      {QStringLiteral("marginsChosen"), g_panelAccepted}};
+                      {QStringLiteral("marginsChosen"), job->panelAccepted}};
         kite_print_chosen(QJsonDocument(o).toJson(QJsonDocument::Compact).constData());
     });
     dialog->winId();
     if (from && dialog->windowHandle()) dialog->windowHandle()->setTransientParent(from);
     dialog->open();
-    watchPropertiesPanel(dialog);
+    watchPropertiesPanel(dialog, job);
 }
 
 // The options lp gets for the dialog's choices; or lpr, which is the one CUPS
 // command Flatpak's runtime has, and names three of them differently.
-static QStringList lpArguments(const QPrinter &printer, const QString &path, bool lpr)
+static QStringList lpArguments(const PrintJob &job, bool lpr)
 {
+    const QPrinter &printer = job.printer;
     QStringList args{lpr ? QStringLiteral("-P") : QStringLiteral("-d"), printer.printerName(),
-                     lpr ? QStringLiteral("-T") : QStringLiteral("-t"), g_title};
+                     lpr ? QStringLiteral("-T") : QStringLiteral("-t"), job.title};
     if (printer.copyCount() > 1) {
         args << (lpr ? QStringLiteral("-#") : QStringLiteral("-n")) << QString::number(printer.copyCount());
         if (printer.collateCopies()) args << QStringLiteral("-o") << QStringLiteral("collate=true");
@@ -161,44 +168,46 @@ static QStringList lpArguments(const QPrinter &printer, const QString &path, boo
     }
     if (!printer.pageRanges().isEmpty()) options << QStringLiteral("page-ranges=%1").arg(printer.pageRanges().toString());
     for (const QString &o : options) args << QStringLiteral("-o") << o;
-    args << path;
+    args << job.pdf();
     return args;
 }
 
 // The PDF is there: to the file or printer chosen.
 extern "C" void kite_cpp_print_submit()
 {
-    if (!g_printer || !g_tempDir) return;
-    const QString pdf = g_tempDir->filePath(QStringLiteral("page.pdf"));
-    const QString file = g_printer->outputFileName();
+    PrintJob *job = std::exchange(g_making, nullptr);
+    if (!job) return;
+    const QString file = job->printer.outputFileName();
     if (!file.isEmpty()) {
-        QFile::remove(file);
-        const bool ok = QFile::copy(pdf, file);
+        // (One that was there stays until the new one is whole.)
+        QFile pdf(job->pdf());
+        QSaveFile out(file);
+        out.setDirectWriteFallback(true);
+        const bool ok = pdf.open(QIODevice::ReadOnly) && out.open(QIODevice::WriteOnly) && out.write(pdf.readAll()) == pdf.size() && out.commit();
         const QByteArray message = (ok ? QStringLiteral("Saved %1") : QStringLiteral("Could not write %1")).arg(file).toUtf8();
-        finishJob();
+        delete job;
         kite_print_done(ok, message.constData());
         return;
     }
     const bool lpr = QStandardPaths::findExecutable(QStringLiteral("lp")).isEmpty();
     auto *lp = new QProcess;
-    const QString printerName = g_printer->printerName();
+    job->setParent(lp);
+    const QString printerName = job->printer.printerName();
     QObject::connect(lp, &QProcess::errorOccurred, lp, [lp](QProcess::ProcessError e) {
         if (e != QProcess::FailedToStart) return;
-        finishJob();
         kite_print_done(0, "Printing needs CUPS' lp or lpr command; neither was found");
         lp->deleteLater();
     });
     QObject::connect(lp, &QProcess::finished, lp, [lp, printerName](int code, QProcess::ExitStatus) {
         const QByteArray message = code == 0 ? QStringLiteral("Sent to %1").arg(printerName).toUtf8()
                                              : QStringLiteral("Printing failed: %1").arg(QString::fromLocal8Bit(lp->readAllStandardError()).trimmed()).toUtf8();
-        finishJob();
         kite_print_done(code == 0, message.constData());
         lp->deleteLater();
     });
-    lp->start(lpr ? QStringLiteral("lpr") : QStringLiteral("lp"), lpArguments(*g_printer, pdf, lpr));
+    lp->start(lpr ? QStringLiteral("lpr") : QStringLiteral("lp"), lpArguments(*job, lpr));
 }
 
 extern "C" void kite_cpp_print_cancel()
 {
-    finishJob();
+    delete std::exchange(g_making, nullptr);
 }

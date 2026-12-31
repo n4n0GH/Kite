@@ -16,7 +16,7 @@ pub mod widevine;
 
 /// The Clear Key key system's name, as pages ask for it.
 pub const CLEAR_KEY: &str = "org.w3.clearkey";
-/// Widevine's name: there is no way to it yet.
+/// Widevine's name ([`widevine`]: with Google's own module, where the user has it).
 pub const WIDEVINE: &str = "com.widevine.alpha";
 
 /// The system ids of `pssh` boxes: the "common" one that Clear Key reads, and Widevine's.

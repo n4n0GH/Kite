@@ -11,6 +11,7 @@
         {
             "files": ["plugins/plasma-integration/page-world.js"],
             "engines": ["qtwebengine"],
+            "setting": "mediaControls",
             "worldId": 0,
             "runsOnSubFrames": true,
             "injectionPoint": 0
@@ -24,6 +25,7 @@
         {
             "files": ["plugins/plasma-integration/page-share-world.js"],
             "engines": ["qtwebengine"],
+            "setting": "share",
             "worldId": 0,
             "runsOnSubFrames": true,
             "injectionPoint": 0

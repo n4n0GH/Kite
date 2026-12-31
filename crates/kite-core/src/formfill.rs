@@ -92,13 +92,12 @@ impl Address {
     }
 
     fn line(&self, n: usize) -> String {
-        let lines: Vec<&str> = self.street.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        if n == 2 && lines.len() > 2 {
-            // Two-line forms: everything after the first line goes in line 2
-            // unless the form also has line 3.
-            return lines[1].to_owned();
-        }
-        lines.get(n - 1).map(|s| s.to_string()).unwrap_or_default()
+        self.street.lines().map(str::trim).filter(|l| !l.is_empty()).nth(n - 1).unwrap_or_default().to_owned()
+    }
+
+    /// The second line of a form that has two: all that is after the first.
+    pub fn rest_of_street(&self) -> String {
+        self.street.lines().map(str::trim).filter(|l| !l.is_empty()).skip(1).collect::<Vec<_>>().join(", ")
     }
 
     /// The value for a field kind ("" when none).

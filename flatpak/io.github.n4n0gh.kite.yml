@@ -80,7 +80,8 @@ finish-args:
   # Not granted, and so not available inside the sandbox: native messaging hosts
   # (KeePassXC's, say), importing from other browsers' profiles, Web MIDI
   # (ALSA's sequencer: --device=all), and placing the picture-in-picture window
-  # on Wayland (--talk-name=org.kde.KWin, which would let a compromised browser
+  # on Wayland and keeping private windows out of screen recordings
+  # (--talk-name=org.kde.KWin, which would let a compromised browser
   # script the window manager). Flatseal or `flatpak override` can add any of them.
 
 cleanup:
@@ -292,7 +293,7 @@ modules:
         strip-components: 3
 
   # Three that are not of these releases: dav1d (AV1) and PipeWire's own (shared screens) from
-  # the runtime, and x264 (calls and recordings in H.264) from the extension with FFmpeg,
+  # the runtime, and x264 (calls, and what pages encode in H.264) from the extension with FFmpeg,
   # which may be missing: then its link leads nowhere, and there is no such encoder.
   - name: gst-plugins-of-the-runtime
     buildsystem: simple

@@ -217,7 +217,8 @@ fn belongs(line: &str, tab: i64) -> bool {
 fn last_panic(crash: &str) -> &str {
     let start = crash.rmatch_indices("Kite ").map(|(at, _)| at).find(|at| {
         let begins = *at == 0 || crash[..*at].ends_with('\n');
-        begins && crash[*at..].lines().next().is_some_and(|line| line.ends_with(" panicked"))
+        // ("Kite 1.2.3 panicked (a process for pages)"; "Kite 1.2.3 crashed", as crash.rs has them.)
+        begins && crash[*at..].lines().next().and_then(|line| line.split(' ').nth(2)).is_some_and(|what| matches!(what, "panicked" | "crashed"))
     });
     &crash[start.unwrap_or(0)..]
 }
@@ -270,7 +271,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const CRASHES: &str = "Kite 1.0.0 panicked\nthread: Script#1\nmessage: the first\n\nKite 1.0.0 panicked\nthread: Script#2\nmessage: Kite is named here\n\nBacktrace:\n   0: script::somewhere\n";
+    const CRASHES: &str = "Kite 1.0.0 panicked\nthread: Script#1\nmessage: the first\n\nKite 1.0.0 panicked (a process for pages)\nthread: Script#2\nmessage: Kite is named here\n\nBacktrace:\n   0: script::somewhere\n";
     const LOG: &str =
         "10:00:00 WARN  net::http_loader: slow\n10:00:01 ERROR console::page: tab 12: another's\n10:00:02 ERROR console::page: tab 1: this one's\n";
 
@@ -284,7 +285,7 @@ mod tests {
             "# Kite: a tab crashed\n\n- Address: https://a.example/\n- Cause: index out of bounds\n",
             "- Kite: 1.0.0 (debug build)\n- Rendering engine: kweb\n- System: openSUSE\n",
             "error: oops (https://a.example/x.js:7)\nlog: plain\n",
-            "```\nKite 1.0.0 panicked\nthread: Script#2\n",
+            "```\nKite 1.0.0 panicked (a process for pages)\nthread: Script#2\n",
             "0: script::somewhere",
             "net::http_loader: slow",
             "this one's",

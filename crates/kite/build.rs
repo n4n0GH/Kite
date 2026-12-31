@@ -26,18 +26,6 @@ fn main() {
         out
     };
     qml.extend(plugin_files.iter().filter(|f| f.ends_with(".qml")).cloned());
-    // kweb's page view (cpp/kwebview.h) is only there when Kite is built with kweb,
-    // and with it what is made for its pages alone: their developer tools (KwebDev….qml).
-    let kweb = std::env::var_os("CARGO_FEATURE_KWEB").is_some();
-    if !kweb {
-        qml.retain(|f| {
-            !f.ends_with("/KwebPage.qml")
-                && !f.ends_with("/KwebDownload.qml")
-                && !f.ends_with("/KwebPageSave.qml")
-                && !f.ends_with("/KwebVideoView.qml")
-                && !f.contains("/KwebDev")
-        });
-    }
     qml.sort();
     for f in &qml {
         println!("cargo::rerun-if-changed={f}");
@@ -85,9 +73,11 @@ fn main() {
         .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().filter_map(|f| f.strip_prefix("-I")).map(str::to_owned).collect())
         .unwrap_or_else(|| vec!["/usr/include/wayland".to_owned()]);
     println!("cargo::rerun-if-changed=cpp/wayland");
+    println!("cargo::rerun-if-changed=cpp/kitebuf.h");
     // (Included by cpp/bootstrap.cpp.)
     println!("cargo::rerun-if-changed=cpp/imeguard.h");
     println!("cargo::rerun-if-changed=cpp/popupfocus.h");
+    println!("cargo::rerun-if-changed=cpp/qmlguard.h");
 
     let builder = CxxQtBuilder::new_qml_module(QmlModule::new("org.kde.kite").qml_files(qml));
     // SAFETY: only adds include directories.
@@ -98,14 +88,14 @@ fn main() {
             }
         })
     };
-    let builder = if kweb {
-        // (The header has the QML type KwebView, for moc.)
-        // (And the QML type PixelEdges, for the developer tools' measuring.)
-        builder.cpp_file("cpp/kwebview.h").cpp_file("cpp/kwebview.cpp").cpp_file("cpp/pixeledges.h").cpp_file("cpp/pixeledges.cpp").cpp_file("cpp/access.cpp")
-    } else {
-        builder
-    };
     builder
+        // (kweb's page view. The header has the QML type KwebView, for moc.)
+        .cpp_file("cpp/kwebview.h")
+        .cpp_file("cpp/kwebview.cpp")
+        // (The QML type PixelEdges, for the developer tools' measuring.)
+        .cpp_file("cpp/pixeledges.h")
+        .cpp_file("cpp/pixeledges.cpp")
+        .cpp_file("cpp/access.cpp")
         .qrc_resources(icons)
         .qt_module("DBus")
         .qt_module("Network")
@@ -146,9 +136,7 @@ fn main() {
     // HarfBuzz and a FreeType of its own once, and a video with captions took Kite down
     // in `hb_ot_color_has_png` (Pango, in GStreamer's subtitle plugin). Kite uses the
     // system's now; their names stay here should a Servo bring its own again.
-    if kweb {
-        let script = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("keep-bundled-libraries.ld");
-        std::fs::write(&script, "{\n  local:\n    hb_*;\n    FT_*;\n    TT_*;\n    dav1d_*;\n};\n").expect("writing the linker's version script");
-        println!("cargo::rustc-link-arg=-Wl,--version-script={}", script.display());
-    }
+    let script = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("keep-bundled-libraries.ld");
+    std::fs::write(&script, "{\n  local:\n    hb_*;\n    FT_*;\n    TT_*;\n    dav1d_*;\n};\n").expect("writing the linker's version script");
+    println!("cargo::rustc-link-arg=-Wl,--version-script={}", script.display());
 }

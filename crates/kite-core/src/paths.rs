@@ -9,8 +9,12 @@
 //!     downloads.json       download history
 //!     adblock/             filter subscriptions
 //!     extensions/          installed WebExtensions (unpacked) + registry
-//!     webengine/           Chromium storage (cookies, cache, local storage)
+//!     webengine/           QtWebEngine's cookies and what sites stored in it
+//!     webengine-containers/<id>/   the same of each container
+//!     kweb/                kweb's (containers/<id>/ of each container)
 //! ```
+//!
+//! QtWebEngine's disk caches are in `~/.cache/kde/kite/profiles/<name>/` (`profile_cache`).
 
 use std::path::{Path, PathBuf};
 
@@ -26,6 +30,29 @@ pub fn base_dir() -> anyhow::Result<PathBuf> {
         Some(d) => Ok(PathBuf::from(d)),
         None => directories::ProjectDirs::from("org", "kde", "kite").map(|d| d.data_dir().to_path_buf()).ok_or_else(|| anyhow::anyhow!("no home directory")),
     }
+}
+
+/// Kite's cache folder, as Qt names it (`QStandardPaths::CacheLocation`:
+/// `$XDG_CACHE_HOME/kde/kite`).
+pub fn cache_dir() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|d| !d.is_empty()).map(PathBuf::from);
+    let base = set("XDG_CACHE_HOME").or_else(|| Some(set("HOME")?.join(".cache")))?;
+    Some(base.join("kde").join("kite"))
+}
+
+/// Where in `cache` (`cache_dir`) a profile's caches are. No two names lead to one place:
+/// what a folder's name can't have is written as %XX.
+pub fn profile_cache(cache: &Path, profile: &str) -> PathBuf {
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let mut name = String::new();
+    for c in profile.chars() {
+        if plain(c) {
+            name.push(c);
+        } else {
+            c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| name += &format!("%{b:02X}"));
+        }
+    }
+    cache.join("profiles").join(name)
 }
 
 impl Profile {

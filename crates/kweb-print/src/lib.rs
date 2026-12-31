@@ -24,7 +24,7 @@ mod svg;
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -37,7 +37,7 @@ use webrender_api::units::{LayoutPoint, LayoutRect, LayoutVector2D};
 use webrender_api::{BuiltDisplayList, ColorF, ExternalScrollId, ImageKey, PipelineId, SpatialId};
 
 /// What is asked for. Lengths are CSS pixels (1/96 inch).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Settings {
     /// The sheet, as it is held: wider than tall for landscape.
     pub width: f32,
@@ -55,6 +55,15 @@ pub struct Settings {
     /// Whether the colours and pictures behind the text are printed too.
     #[serde(default = "yes")]
     pub backgrounds: bool,
+    /// The sheets that are wanted, from and to, counted from 1; none given: all.
+    #[serde(default)]
+    pub pages: Vec<(usize, usize)>,
+}
+
+impl Settings {
+    fn wants(&self, sheet: usize) -> bool {
+        self.pages.is_empty() || self.pages.iter().any(|(from, to)| (*from..=*to).contains(&sheet))
+    }
 }
 
 fn yes() -> bool {
@@ -326,6 +335,11 @@ const WAIT_FOR_FRAMES: Duration = Duration::from_secs(5);
 /// Writes the document for a job. (It takes a while.) Always in Kite's process, where the
 /// frames of other sites are too: none of the pages' processes sees what is in them.
 pub fn write_for(job: Job, mut document: Document) {
+    let mut sheet = 0;
+    document.sheets.retain(|_| {
+        sheet += 1;
+        job.settings.wants(sheet)
+    });
     match &job.done.0 {
         Where::There(away) => {
             let id = away.job;
@@ -337,9 +351,19 @@ pub fn write_for(job: Job, mut document: Document) {
     }
 }
 
+/// The stack a document is written on: it goes as deep as the page's groups are in one another.
+/// (Only what is used of it takes memory.)
+const STACK: usize = 256 * 1024 * 1024;
+
 /// The document as a PDF file.
 fn write(document: &mut Document) -> Result<Vec<u8>, String> {
     document.picture.wait_for_frames(Instant::now() + WAIT_FOR_FRAMES);
     // (A font or a picture that the PDF library cannot take must not end the browser.)
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw::write(document))).unwrap_or_else(|_| Err("the PDF could not be written".into()))
+    // (`move`: a document may go to another thread, but not be seen from two.)
+    let write = move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw::write(document))).ok();
+    let written = std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().name("kweb-print".into()).stack_size(STACK).spawn_scoped(scope, write);
+        thread.ok().and_then(|thread| thread.join().ok()).flatten()
+    });
+    written.unwrap_or_else(|| Err("the PDF could not be written".into()))
 }

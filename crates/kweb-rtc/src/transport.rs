@@ -152,8 +152,13 @@ pub trait Media: Send + Sync {
 pub enum Order {
     Gather(Secret),
     Apply(Box<Plan>),
-    /// The other side's, as it is in a description; with the name it gave in place of its address.
-    Candidate(String, Option<String>),
+    /// The other side's, as it is in a description, with the name of the secret it belongs to;
+    /// and the name it gave in place of its address.
+    Candidate {
+        of: String,
+        text: String,
+        shown: Option<String>,
+    },
     Open(u32, Channel),
     Send(u32, bool, Vec<u8>),
     CloseChannel(u32),
@@ -174,7 +179,7 @@ pub enum Order {
     Servers(Config),
     Close,
     // What other threads have found out for this one.
-    Found(usize, Vec<SocketAddr>),
+    Found(Server, Vec<SocketAddr>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,12 +287,15 @@ impl Connection {
             relays: Vec::new(),
             questions: Vec::new(),
             lookups: 0,
+            here: Vec::new(),
+            unread: Vec::new(),
             foundations: Vec::new(),
             secret: None,
             began: None,
             gathered: false,
             mine: Vec::new(),
             theirs: Vec::new(),
+            other: String::new(),
             rtc: None,
             controlling: false,
             ice: Ice::New,
@@ -319,8 +327,11 @@ struct Pipe {
     inner: Option<ChannelId>,
     wanted: Channel,
     open: bool,
+    /// The page has closed it: it goes once what waits has gone. And whether that has been said.
+    closing: bool,
+    closed: bool,
+    over: bool,
     waits: VecDeque<(bool, Vec<u8>)>,
-    waiting: u64,
     taken: u64,
     told: u64,
     count: (u64, u64, u64, u64),
@@ -362,7 +373,9 @@ enum Link {
 struct Relay {
     client: Client,
     link: Link,
-    url: String,
+    of: Server,
+    /// The line to it has ended.
+    broken: bool,
     local: SocketAddr,
     server: SocketAddr,
     address: Option<SocketAddr>,
@@ -385,12 +398,19 @@ struct Worker {
     relays: Vec<Relay>,
     questions: Vec<Question>,
     lookups: usize,
+    /// This computer's addresses, as they were when ways were last looked for.
+    here: Vec<IpAddr>,
+    /// The sockets that may have more than was read at once: nobody tells of that again.
+    unread: Vec<usize>,
     foundations: Vec<(&'static str, IpAddr, String)>,
     secret: Option<Secret>,
     began: Option<Instant>,
     gathered: bool,
-    mine: Vec<(Candidate, String)>,
-    theirs: Vec<Candidate>,
+    /// This side's ways, as the other is told of them, and by which of the addresses here.
+    mine: Vec<(Candidate, String, IpAddr)>,
+    /// The other side's, with the name of the secret each belongs to; and the one in use.
+    theirs: Vec<(String, Candidate)>,
+    other: String,
     rtc: Option<Rtc>,
     controlling: bool,
     ice: Ice,
@@ -445,11 +465,15 @@ impl Worker {
                 break;
             }
             let wait = until.saturating_duration_since(Instant::now()).min(Duration::from_millis(500));
+            let wait = if self.unread.is_empty() { wait } else { Duration::ZERO };
             if let Err(e) = self.poll.poll(&mut events, Some(wait)) {
                 if e.kind() != io::ErrorKind::Interrupted {
                     log::warn!("A call's connection ends: {e}");
                     break;
                 }
+            }
+            for at in std::mem::take(&mut self.unread) {
+                self.read_near(at, &mut buffer);
             }
             let ready: Vec<(Token, bool)> = events.iter().map(|e| (e.token(), e.is_writable())).collect();
             for (token, writable) in ready {
@@ -486,26 +510,29 @@ impl Worker {
         match order {
             Order::Gather(secret) => self.gather(secret),
             Order::Apply(plan) => self.apply(*plan),
-            Order::Candidate(text, shown) => self.their_candidate(&text, shown),
+            Order::Candidate { of, text, shown } => self.their_candidate(of, &text, shown),
             Order::Open(id, wanted) => {
                 self.channels.push(Pipe::new(id, wanted));
                 self.open_channels();
             }
             Order::Send(id, binary, data) => {
                 if let Some(pipe) = self.channels.iter_mut().find(|p| p.id == id) {
-                    pipe.waiting += data.len() as u64;
                     pipe.waits.push_back((binary, data));
                 }
             }
             Order::CloseChannel(id) => {
+                // (Open, it goes when what waits has (`push_channels`). One that isn't open yet is
+                // closed for the page at once, but opens all the same if it was asked for: it is
+                // kept until then, not to be taken for one of the other side's.)
                 let Some(at) = self.channels.iter().position(|p| p.id == id) else { return };
-                // (What is still to go does.)
-                self.push_channels();
-                match (self.channels[at].inner, &mut self.rtc) {
-                    (Some(inner), Some(rtc)) if self.channels[at].open => rtc.direct_api().close_data_channel(inner),
-                    _ => {
+                let pipe = &mut self.channels[at];
+                pipe.closing = true;
+                if !pipe.open {
+                    pipe.closed = true;
+                    pipe.waits.clear();
+                    (self.tell)(News::ChannelClosed(id));
+                    if pipe.inner.is_none() {
                         self.channels.remove(at);
-                        (self.tell)(News::ChannelClosed(id));
                     }
                 }
             }
@@ -556,6 +583,7 @@ impl Worker {
             }
         }
         let mut until = self.drain();
+        self.open_channels();
         self.push_channels();
         until = until.min(self.drain()).min(self.ask_again()).min(self.turn_relays());
         self.finish_gathering();
@@ -622,7 +650,7 @@ impl Worker {
             Event::ChannelOpen(inner, label) => {
                 let stream = rtc.direct_api().sctp_stream_id_by_channel_id(inner);
                 if let Some(pipe) = self.channels.iter_mut().find(|p| p.inner == Some(inner)) {
-                    if !std::mem::replace(&mut pipe.open, true) {
+                    if !std::mem::replace(&mut pipe.open, true) && !pipe.closing {
                         (self.tell)(News::ChannelOpen { id: pipe.id, stream, theirs: None });
                     }
                     return;
@@ -643,8 +671,7 @@ impl Worker {
             Event::ChannelData(data) => {
                 if let Some(pipe) = self.channels.iter_mut().find(|p| p.inner == Some(data.id)) {
                     // (What the other side sends at once can come before the word that it is open.)
-                    if !pipe.open {
-                        pipe.open = true;
+                    if !std::mem::replace(&mut pipe.open, true) && !pipe.closing {
                         (self.tell)(News::ChannelOpen { id: pipe.id, stream: rtc.direct_api().sctp_stream_id_by_channel_id(data.id), theirs: None });
                     }
                     pipe.count.2 += 1;
@@ -655,7 +682,9 @@ impl Worker {
             Event::ChannelClose(inner) => {
                 if let Some(at) = self.channels.iter().position(|p| p.inner == Some(inner)) {
                     let pipe = self.channels.remove(at);
-                    (self.tell)(News::ChannelClosed(pipe.id));
+                    if !pipe.closed {
+                        (self.tell)(News::ChannelClosed(pipe.id));
+                    }
                 }
             }
             Event::PeerStats(s) => self.statistics().peer = Some(s),
@@ -718,8 +747,8 @@ impl Worker {
                 .set_dtls_cert(self.identity.certificate.clone())
                 .set_local_ice_credentials(IceCreds { ufrag: plan.own.name.clone(), pass: plan.own.word.clone() })
                 .set_stats_interval(Some(Duration::from_secs(1)))
-                .set_sctp_max_buffered_amount(1 << 20)
-                .set_sctp_max_message_size(256 * 1024)
+                .set_sctp_max_buffered_amount(crate::jsep::LARGEST_SENT as usize)
+                .set_sctp_max_message_size(crate::jsep::LARGEST_MESSAGE)
                 .set_extension_map(extension_map(&plan))
                 .enable_bwe(Some(Bitrate::kbps(500)))
                 // (The mean of three seconds: a line that got narrow was overrun for as long.)
@@ -728,7 +757,7 @@ impl Worker {
                 add_codec(config.codec_config(), codec);
             }
             let mut rtc = config.build(Instant::now());
-            for (candidate, _) in &self.mine {
+            for (candidate, ..) in &self.mine {
                 rtc.add_local_candidate(candidate.clone());
             }
             self.rtc = Some(rtc);
@@ -775,8 +804,14 @@ impl Worker {
             }
         }
         rtc.bwe().set_bitrate(Bitrate::bps(self.wish.0), Bitrate::bps(self.wish.1));
-        for candidate in self.theirs.drain(..) {
-            rtc.add_remote_candidate(candidate);
+        // (Another secret has the search start over, without any of the other side's ways: those
+        // that came with it, or since, are to be told now.)
+        if first || self.other != plan.other.name {
+            self.other = plan.other.name.clone();
+            self.theirs.retain(|(of, _)| *of == self.other);
+            for (_, candidate) in &self.theirs {
+                rtc.add_remote_candidate(candidate.clone());
+            }
         }
         self.has_data = plan.lines.iter().any(|l| matches!(l, Line::Data { .. }));
         self.statistics().begins = plan.begins;
@@ -784,9 +819,18 @@ impl Worker {
     }
 
     fn open_channels(&mut self) {
+        if self.channels.iter().all(|pipe| pipe.inner.is_some()) {
+            return;
+        }
         let (Some(rtc), true) = (&mut self.rtc, self.has_data) else { return };
+        let mut taken: Vec<u16> = self.channels.iter().filter(|pipe| pipe.inner.is_some()).filter_map(|pipe| pipe.wanted.negotiated).collect();
         for pipe in self.channels.iter_mut().filter(|p| p.inner.is_none()) {
             let w = &pipe.wanted;
+            // (A number that another still has is waited for: that one is on its way out.)
+            if w.negotiated.is_some_and(|id| taken.contains(&id) || rtc.direct_api().channel_id_by_sctp_stream_id(id).is_some()) {
+                continue;
+            }
+            taken.extend(w.negotiated);
             let reliability = match (w.lifetime, w.retransmits) {
                 (Some(lifetime), _) => Reliability::MaxPacketLifetime { lifetime },
                 (_, Some(retransmits)) => Reliability::MaxRetransmits { retransmits },
@@ -800,6 +844,7 @@ impl Worker {
     fn push_channels(&mut self) {
         let Some(rtc) = &mut self.rtc else { return };
         let mut counts = Vec::new();
+        let mut over = Vec::new();
         for pipe in self.channels.iter_mut().filter(|p| p.open) {
             let Some(mut channel) = pipe.inner.and_then(|inner| rtc.channel(inner)) else { continue };
             while let Some((binary, data)) = pipe.waits.front() {
@@ -812,17 +857,23 @@ impl Worker {
                 }
                 pipe.count.0 += 1;
                 pipe.count.1 += data.len() as u64;
-                pipe.waiting -= data.len() as u64;
                 pipe.taken += data.len() as u64;
                 pipe.waits.pop_front();
             }
-            let gone = pipe.taken.saturating_sub(channel.buffered_amount() as u64);
+            let buffered = channel.buffered_amount();
+            let gone = pipe.taken.saturating_sub(buffered as u64);
             if gone > pipe.told {
                 pipe.told = gone;
                 (self.tell)(News::Gone { id: pipe.id, bytes: gone });
             }
             counts.push((pipe.id, pipe.count));
+            // (What it still has would be lost with it.)
+            if pipe.closing && !pipe.over && pipe.waits.is_empty() && buffered == 0 {
+                pipe.over = true;
+                over.extend(pipe.inner);
+            }
         }
+        over.into_iter().for_each(|inner| rtc.direct_api().close_data_channel(inner));
         if !counts.is_empty() {
             let mut statistics = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
             for (id, count) in counts {
@@ -841,14 +892,20 @@ impl Worker {
         self.secret = Some(secret.clone());
         (self.began, self.gathered) = (Some(Instant::now()), false);
         (self.tell)(News::Gathering);
+        self.here = net::own_addresses(self.config.hides_addresses);
         if again {
-            // (The same ways, for the connection that starts over.)
-            for (_, text) in self.mine.clone() {
-                (self.tell)(News::Candidate { secret: secret.name.clone(), candidate: text });
+            // (The connection starts over: by the same ways, as far as they are still there. New
+            // ones are looked for as at first: the computer may be in another network.)
+            for (_, text, by) in &self.mine {
+                if self.here.contains(by) && (!self.config.relays_only || text.contains(" typ relay")) {
+                    (self.tell)(News::Candidate { secret: secret.name.clone(), candidate: text.clone() });
+                }
             }
-            return;
         }
-        for address in net::own_addresses(self.config.hides_addresses) {
+        for address in self.here.clone() {
+            if self.sockets.iter().any(|socket| socket.local.ip() == address) {
+                continue;
+            }
             let Ok(socket) = Udp::new(address) else { continue };
             if socket.register(self.poll.registry(), Token(self.sockets.len() + 1)).is_err() {
                 continue;
@@ -870,15 +927,22 @@ impl Worker {
                 self.my_candidate("host", candidate, shown, local, None);
             }
         }
-        for (at, server) in self.config.servers.iter().enumerate() {
-            if self.config.relays_only && !server.relays {
+        static LOOKUPS: crate::Few = crate::Few::new();
+        for server in self.config.servers.clone() {
+            // (One that passes on already goes on doing so.)
+            let does = |relay: &Relay| relay.of == server && relay.address.is_some() && !relay.broken && self.here.contains(&relay.local.ip());
+            if self.config.relays_only && !server.relays || self.relays.iter().any(does) {
                 continue;
             }
             self.lookups += 1;
-            let (own, host, port) = (self.own.clone(), server.host.clone(), server.port);
-            let _ = std::thread::Builder::new().name("rtc-lookup".into()).spawn(move || {
-                own.order(Order::Found(at, net::look_up(&host, port)));
-            });
+            let own = self.own.clone();
+            LOOKUPS.run(
+                "rtc-lookup",
+                Box::new(move || {
+                    let addresses = net::look_up(&server.host, server.port);
+                    own.order(Order::Found(server, addresses));
+                }),
+            );
         }
     }
 
@@ -907,15 +971,14 @@ impl Worker {
             rtc.add_local_candidate(candidate.clone());
         }
         self.statistics().local.push(Seen { kind, address: at, shown, priority });
-        self.mine.push((candidate, text.clone()));
+        self.mine.push((candidate, text.clone(), host));
         if let Some(secret) = &self.secret {
             (self.tell)(News::Candidate { secret: secret.name.clone(), candidate: text });
         }
     }
 
-    fn found(&mut self, at: usize, addresses: Vec<SocketAddr>) {
+    fn found(&mut self, server: Server, addresses: Vec<SocketAddr>) {
         self.lookups -= 1;
-        let Some(server) = self.config.servers.get(at).cloned() else { return };
         if addresses.is_empty() {
             (self.tell)(News::CandidateTrouble { url: server.url, code: 701, text: "The server's name is not known".into() });
             return;
@@ -923,7 +986,9 @@ impl Worker {
         if server.relays {
             for family in [true, false] {
                 let Some(to) = addresses.iter().find(|a| a.is_ipv4() == family) else { continue };
-                let Some(from) = self.sockets.iter().map(|socket| socket.local.ip()).find(|ip| ip.is_ipv4() == family) else { continue };
+                let Some(from) = self.sockets.iter().map(|socket| socket.local.ip()).find(|ip| ip.is_ipv4() == family && self.here.contains(ip)) else {
+                    continue;
+                };
                 match Relay::new(&server, *to, from) {
                     Ok(mut relay) => {
                         let token = Token(FIRST_RELAY + self.relays.len());
@@ -942,6 +1007,9 @@ impl Worker {
         }
         if !self.config.relays_only && !server.tcp {
             for from in 0..self.sockets.len() {
+                if !self.here.contains(&self.sockets[from].local.ip()) {
+                    continue;
+                }
                 let Some(to) = addresses.iter().find(|a| a.is_ipv4() == self.sockets[from].local.is_ipv4()) else { continue };
                 self.questions.push(Question { id: stun::new_id(), from, to: *to, url: server.url.clone(), tries: 0, next: Instant::now() });
             }
@@ -983,7 +1051,11 @@ impl Worker {
         }
     }
 
-    fn their_candidate(&mut self, text: &str, shown: Option<String>) {
+    fn their_candidate(&mut self, of: String, text: &str, shown: Option<String>) {
+        // (No side has so many.)
+        if self.theirs.len() >= 1000 {
+            return;
+        }
         let parts: Vec<&str> = text.split_ascii_whitespace().collect();
         let [_, component, protocol, _, address, ..] = parts[..] else { return };
         if component != "1" || !protocol.eq_ignore_ascii_case("udp") {
@@ -997,7 +1069,7 @@ impl Worker {
                     address,
                     Box::new(move |ip| {
                         if let Some(ip) = ip {
-                            own.order(Order::Candidate(format!("{before} {ip} {after}"), Some(name.clone())));
+                            own.order(Order::Candidate { of, text: format!("{before} {ip} {after}"), shown: Some(name) });
                         }
                     }),
                 );
@@ -1022,10 +1094,11 @@ impl Worker {
             shown: shown.unwrap_or_else(|| address.into()),
             priority: parts[3].parse().unwrap_or(0),
         });
-        match &mut self.rtc {
-            Some(rtc) => rtc.add_remote_candidate(candidate),
-            None => self.theirs.push(candidate),
+        // (One that belongs to a description that isn't agreed on yet waits for that.)
+        if let Some(rtc) = self.rtc.as_mut().filter(|_| of == self.other) {
+            rtc.add_remote_candidate(candidate.clone());
         }
+        self.theirs.push((of, candidate));
     }
 
     // ---- what goes and comes ----
@@ -1072,7 +1145,7 @@ impl Worker {
             if let Some((id, seen)) = stun::answer(data) {
                 if let Some(q) = self.questions.iter().position(|q| q.id == id) {
                     self.questions.remove(q);
-                    let is_new = |seen: &SocketAddr| *seen != local && !self.mine.iter().any(|(c, _)| c.addr() == *seen);
+                    let is_new = |seen: &SocketAddr| *seen != local && !self.mine.iter().any(|(c, ..)| c.addr() == *seen);
                     if let Some(seen) = seen.filter(is_new) {
                         if let Ok(candidate) = Candidate::server_reflexive(seen, local, "udp") {
                             self.my_candidate("srflx", candidate, seen.ip().to_string(), seen, Some(local));
@@ -1084,6 +1157,7 @@ impl Worker {
             let data = data.to_vec();
             self.receive(from, local, &data);
         }
+        self.unread.push(at);
     }
 
     fn turn_time(&self) -> turn_client_proto::types::Instant {
@@ -1133,15 +1207,17 @@ impl Worker {
                         up.push((address, relay.local));
                     }
                     TurnEvent::AllocationCreateFailed(_) if !relay.settled => {
+                        // (Why isn't said here: a wrong password is only the likeliest.)
                         relay.settled = true;
-                        (self.tell)(News::CandidateTrouble { url: relay.url.clone(), code: 401, text: "The server refuses to pass on".into() });
+                        (self.tell)(News::CandidateTrouble { url: relay.of.url.clone(), code: 401, text: "The server refuses to pass on".into() });
                     }
                     _ => {}
                 }
             }
-            if !relay.settled && relay.began.elapsed() > Duration::from_secs(10) {
+            if !relay.settled && (relay.broken || relay.began.elapsed() > Duration::from_secs(10)) {
                 relay.settled = true;
-                (self.tell)(News::CandidateTrouble { url: relay.url.clone(), code: 701, text: "The server does not answer".into() });
+                let text = if relay.broken { "The line to the server broke" } else { "The server does not answer" };
+                (self.tell)(News::CandidateTrouble { url: relay.of.url.clone(), code: 701, text: text.into() });
             }
         }
         for (address, local) in up {
@@ -1157,7 +1233,19 @@ impl Worker {
 
 impl Pipe {
     fn new(id: u32, wanted: Channel) -> Self {
-        Self { id, inner: None, wanted, open: false, waits: VecDeque::new(), waiting: 0, taken: 0, told: 0, count: (0, 0, 0, 0) }
+        Self {
+            id,
+            inner: None,
+            wanted,
+            open: false,
+            closing: false,
+            closed: false,
+            over: false,
+            waits: VecDeque::new(),
+            taken: 0,
+            told: 0,
+            count: (0, 0, 0, 0),
+        }
     }
 }
 
@@ -1168,7 +1256,8 @@ impl Relay {
         let new = |client, link, local| Self {
             client,
             link,
-            url: server.url.clone(),
+            of: server.clone(),
+            broken: false,
             local,
             server: to,
             address: None,
@@ -1209,18 +1298,29 @@ impl Relay {
 
     fn write(&mut self) {
         let Link::Tcp { line, out } = &mut self.link else { return };
-        while !out.is_empty() {
+        while !out.is_empty() && !self.broken {
             match line.write(out) {
                 Ok(n) if n > 0 => drop(out.drain(..n)),
-                _ => break,
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return,
+                _ => self.broken = true,
             }
+        }
+        if self.broken {
+            out.clear();
         }
     }
 
     fn read(&mut self, buffer: &mut [u8]) -> Option<Vec<u8>> {
         match &mut self.link {
             Link::Udp(socket) => socket.receive(buffer).map(|(data, _)| data.to_vec()),
-            Link::Tcp { line, .. } => line.read(buffer).ok().filter(|n| *n > 0).map(|n| buffer[..n].to_vec()),
+            Link::Tcp { line, .. } => match line.read(buffer) {
+                Ok(n @ 1..) => Some(buffer[..n].to_vec()),
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => None,
+                _ => {
+                    self.broken = true;
+                    None
+                }
+            },
         }
     }
 }

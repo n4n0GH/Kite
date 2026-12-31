@@ -33,9 +33,12 @@ Item {
     // (Set once as the tab is made, not bound to wantsKweb: switching the tab's engine
     // goes through load(), which makes the profile before the view.)
     property bool qtWanted: false
-    // In place of QtWebEngine's view while the tab has none: what is asked of a view,
-    // answered as an empty one would (no page, nothing to go back to), so menus,
-    // shortcuts and plugins asking a tab waiting for kweb get nowhere, without errors.
+    function makeQtView() {
+        // (Its profile made first, QtWebEngine started with it if it wasn't: made from
+        // within the view's binding, that binding would change what it reads.)
+        app.profileFor(window.privateMode, container)
+        qtWanted = true
+    }
     // QtWebEngine's view let go once kweb has the tab: not at once, as replies to
     // runJavaScript calls of the page it had (Kite's own pages ask often) can still be on
     // their way, and one arriving for a view gone takes Kite down (QtWebEngine 6.10,
@@ -49,6 +52,9 @@ Item {
             wt.qtWanted = false
         }
     }
+    // In place of QtWebEngine's view while the tab has none: what is asked of a view,
+    // answered as an empty one would (no page, nothing to go back to), so menus,
+    // shortcuts and plugins asking a tab waiting for kweb get nowhere, without errors.
     QtObject {
         id: noWeb
         property url url: ""
@@ -418,9 +424,12 @@ Item {
             })
         }
     }
-    function runInMainFrame(code) {
-        if (shownByKweb) view.runJavaScript(code, 1, () => {})
-        else if (web.mainFrame) web.mainFrame.runJavaScript(code, 1, () => {})
+    // `then`, if given, gets what the code comes to.
+    function runInMainFrame(code, then) {
+        // (Qt's frames don't run it without a callback.)
+        const answer = then || (() => {})
+        if (shownByKweb) view.runJavaScript(code, 1, answer)
+        else if (web.mainFrame && !unloaded) web.mainFrame.runJavaScript(code, 1, answer)
     }
     function frameDown(frame, name, arg) {
         const call = "globalThis.__kiteFrameDown && __kiteFrameDown(" + JSON.stringify(name) + ", " + JSON.stringify(arg) + ", " + JSON.stringify(originOf(frame.url.toString())) + ")"
@@ -443,6 +452,8 @@ Item {
     function canBlockElements(tick) {
         return /^https?:/i.test(url) && app.setting("adblock.enabled") && Browser.contentBlocker(window.privateMode) === "" && !Browser.adblockAllowed(Browser.hostOf(url))
     }
+    // (Its rule is for the page that is left.)
+    function endElementPicker() { if (_elementPicker && _elementPicker.visible) _elementPicker.visible = false }
     function blockElement(x, y) {
         if (!_elementPicker) _elementPicker = elementPickerComponent.createObject(viewHolder, {tab: wt})
         _elementPicker.start(x, y)
@@ -551,10 +562,7 @@ Item {
         // kwebview.rs kite_page. A new tab or window then doesn't start QtWebEngine.)
         if (kwebShows(u)) { showWithKweb(u); return }
         leaveKweb(u)
-        // (Its profile made first, QtWebEngine started with it if it wasn't: made from
-        // within the view's binding, that binding would change what it reads.)
-        app.profileFor(window.privateMode, container)
-        qtWanted = true
+        makeQtView()
         const shown = web.url.toString()
         if (shown !== "" && shown.replace(/#.*/, "") !== u.replace(/#.*/, "")) urlBefore = sourceOf(shown)
         web.url = u
@@ -579,10 +587,19 @@ Item {
     // Private windows' and container tabs' pages have their own cookies, storage and
     // cache in kweb too (KwebPage.qml).
     //
-    // While kweb shows the tab, QtWebEngine's view is there but empty and hidden. Each
-    // engine has its own history: Back doesn't cross from one into the other.
+    // While kweb shows the tab, QtWebEngine's view is empty and hidden, and after a moment
+    // gone (qtRelease). Each engine has its own history; Back from a page of QtWebEngine's
+    // leads to the one kweb showed before it (cameFromKweb), not further.
     readonly property bool kwebAllowed: !app.kwebEnded && Browser.kwebAvailable()
     property bool wantsKweb: kwebAllowed && !!app.setting("engine.kweb")
+    // The engine the user chose for this tab ("kweb", "qtwebengine"; "" for as set): kept with
+    // it. (Not told by wantsKweb: a tab stays with its engine when the setting changes, and
+    // follows it at the next start.)
+    property string engineByHand: ""
+    function chooseEngine(kweb) {
+        wantsKweb = kweb
+        engineByHand = kweb === !!app.setting("engine.kweb") ? "" : kweb ? "kweb" : "qtwebengine"
+    }
     readonly property bool shownByKweb: kwebLoader.item !== null
     function showWithKweb(u, adopt) {
         if (web.url.toString() !== "" && web.url.toString() !== "about:blank") web.url = "about:blank"
@@ -590,9 +607,12 @@ Item {
         // QtWebEngine's view goes, emptied first and once quiet (qtRelease).
         if (qtLoader.item) qtRelease.restart()
         cameFromKweb = ""
-        if (kwebLoader.item) kwebLoader.item.url = u
-        else if (adopt) kwebLoader.setSource("KwebPage.qml", {wt: wt, adopt: adopt})
-        else kwebLoader.setSource("KwebPage.qml", {wt: wt, url: u})
+        if (kwebLoader.item) { kwebLoader.item.url = u; return }
+        // (A new view begins with the device chosen, if one is: told of it later, the page
+        // would be loaded twice.)
+        if (adopt) { kwebLoader.setSource("KwebPage.qml", {wt: wt, adopt: adopt}); Qt.callLater(tellDevice); return }
+        deviceTold = deviceUserAgent + "|" + deviceTouch
+        kwebLoader.setSource("KwebPage.qml", {wt: wt, deviceUserAgent: deviceUserAgent, touchScreen: deviceTouch, url: u})
     }
     // (The page is remembered for going back to: each engine has a history of its own. Not
     // one that never came, a site whose warning is what is gone to.)
@@ -604,11 +624,24 @@ Item {
         // (For want of https it did go there, and failed: the page before that one.)
         const from = !ofIt ? shown : warns[1] === "https-only" ? page.pageBefore() : ""
         cameFromKweb = wantsKweb && from !== "about:blank" ? from : ""
+        dropSignIn()
         kwebLoader.setSource("")
+        // (The next one hasn't been told of a device yet.)
+        deviceTold = "|false"
         // (What its page had goes with it, unsaid.)
+        pageGone()
+    }
+    // The page's process ended, or its view: what it had in use is let go of, and nothing
+    // it was asked for will come.
+    function pageGone() {
         setWakeLock(false)
+        stopMidi()
         releasePointerLock()
-        pendingPermissions = pendingPermissions.filter(p => !p.wakeLock && !p.siteAnswer)
+        endElementPicker()
+        app.printingGone(wt)
+        if (window.fullScreenTab === wt) window.exitContentFullScreen(true)
+        pendingPermissions = []
+        externalPrompt = ""
     }
     // kweb's engine is gone (Main.kwebHasEnded): the page is loaded again by QtWebEngine, at
     // once in a tab that is shown, else as it is gone to.
@@ -667,8 +700,13 @@ Item {
             window.toast("kweb isn't available in this profile.", "dialog-information")
             return
         }
+        // (A page that asks before it is left: the engine stays if the user does.)
+        if (view.asksToLeave && !_mayLeave) {
+            view.askToLeave(ok => { if (!ok) return; _mayLeave = true; switchEngine(); _mayLeave = false })
+            return
+        }
         const u = url
-        wantsKweb = !wantsKweb
+        chooseEngine(!wantsKweb)
         if (/^https?:/i.test(u)) load(u)
         window.toast("This tab's pages are now shown by " + (wantsKweb ? "kweb" : "QtWebEngine") + ".", "dialog-information")
     }
@@ -701,15 +739,62 @@ Item {
     // the page before (and keep it, if it redirects). So the document itself is asked:
     // while another page is only on its way, it is still at its own address. Nor may a
     // load have started meanwhile: that page is recorded when it's loaded.
+    // (`v`: the view whose address changed; `loads`: `loadsStarted` as it did.)
     property int loadsStarted: 0
-    function sameDocumentNavigated(u) {
-        if (web.loading || web.url.toString() !== u) return
-        const loads = loadsStarted
-        web.runJavaScript("location.href", 1, href => {
-            if (href !== u || loads !== loadsStarted || web.loading || web.url.toString() !== u) return
+    function sameDocumentNavigated(v, u, loads) {
+        const still = () => v === view && loads === loadsStarted && !v.loading && v.url.toString() === u
+        if (!still()) return
+        v.runJavaScript("location.href", 1, href => {
+            if (href !== u || !still()) return
             navEvent(u.split("#")[0] === _lastCommitted.split("#")[0] ? "onReferenceFragmentUpdated" : "onHistoryStateUpdated", {transitionType: "link", transitionQualifiers: []})
-            Browser.recordVisit(u, web.title, window.privateMode)
+            _lastCommitted = u
+            Browser.recordVisit(u, v.title, window.privateMode)
         })
+    }
+
+    // ---- a page's coming, as either engine tells of it (the view below, KwebPage.qml) ----
+    // Extensions hear that the tab goes to a page.
+    function pageCommitted(u) {
+        navEvent("onBeforeNavigate", {url: u, parentFrameId: -1})
+        navEvent("onCommitted", {url: u, transitionType: "link", transitionQualifiers: []})
+        _lastCommitted = u
+    }
+    // It is there, in place of the one before. (Not so for a link to a download.)
+    function pageCame() { if (window.indexOfTab(tabId) >= 0) Extensions.browserEvent("pageCame", JSON.stringify({tabId: tabId})) }
+    // It begins to load: what belonged to the page before is over.
+    function pageStarted(u) {
+        loadsStarted++
+        loadStartedAt = Date.now()
+        crashed = false
+        loadError = null
+        askingHttp = null
+        readerAvailable = false
+        // (A link it was asked about comes through here too.)
+        if (!Browser.isExternalUrl(u)) externalPrompt = ""
+        // Browsing before the welcome page is finished: it's left
+        // there, with the default level and nothing imported.
+        if (/^https?:/i.test(u) && Browser.welcomePending()) { Browser.welcomeAbandon(); app.leaveWelcome(wt) }
+        // A wake lock prompt belongs to the page being left, as kweb's questions do, and any
+        // other to its site: none stays up over another site's page.
+        const over = p => p.wakeLock || p.siteAnswer || (p.originUrl !== undefined && originOf(p.originUrl) !== originOf(u))
+        if (pendingPermissions.some(over)) pendingPermissions = pendingPermissions.filter(p => !over(p))
+        leftForMidi(u)
+        endElementPicker()
+    }
+    // It is there.
+    function pageFinished(u, title) {
+        navEvent("onDOMContentLoaded", {url: u})
+        navEvent("onCompleted", {url: u})
+        Browser.recordVisit(u, title, window.privateMode)
+        sendUpdate({status: "complete"})
+        focusPageAfterLoad()
+        window.pageLoaded(wt)
+    }
+    // It could not be loaded.
+    function pageFailed(u, why) {
+        navEvent("onErrorOccurred", {url: u, error: why})
+        sendUpdate({status: "complete"})
+        focusPageAfterLoad()
     }
 
     // ---- picture-in-picture (Main.qml startPip) ----
@@ -803,14 +888,15 @@ Item {
     function keepLoadedReason() {
         if (visible || inPip) return "shown"
         if (pendingUrl !== "" || heldUrl !== "" || discarded) return "not loaded"
-        // (`view`: kweb's page where it shows the tab, which says of sound and typed
-        // text through its page script, js/kweb_keep.js.)
+        // (`view`: kweb's page where it shows the tab, which says it of its own: KwebPage.qml.)
         if (view.recentlyAudible && !view.audioMuted) return "playing sound"
         if (wakeLockHeld) return "keeping the screen on"
         if (view.loading) return "loading"
         if (formDirty) return "unsent form input"
         // (kweb's: it would be answered no, unseen.)
-        if (view.dialogOpen) return "a question of the page's"
+        if (view.dialogOpen || pendingPermissions.length || heldAuth) return "a question of the page's"
+        if (capturing !== "") return "using " + capturingText
+        if (midiSite !== "") return "using MIDI devices"
         if (devTools.active && !devToolsClosing) return "developer tools open"
         if (pinned && wt.app.setting("tabs.unloadKeepPinned")) return "pinned"
         if (url === "" || url.startsWith("kite:") || url === "about:blank" || isReader) return "browser page"
@@ -846,6 +932,12 @@ Item {
         else focusPage()
     }
     property bool openedByPage: false
+    // (Of a tab that waits for its page, that is the page to load.)
+    function reload(bypassCache) {
+        if (pendingUrl !== "") wake()
+        else if (bypassCache) view.reloadAndBypassCache()
+        else view.reload()
+    }
     // "Mute Tab": of the tab, whichever engine shows it.
     property bool soundMuted: false
     onSoundMutedChanged: { window.setTabProperty(tabId, "muted", soundMuted); sendUpdate({mutedInfo: {muted: soundMuted}}) }
@@ -953,7 +1045,7 @@ Item {
     }
 
     function saveState() {
-        return Object.assign({url: url, title: title, pinned: pinned, zoom: view.zoomFactor, history: [], history_index: 0, container: container, pane: pane, group: window.groupOf(tabId)}, window.treeState(tabId))
+        return Object.assign({url: url, title: title, pinned: pinned, zoom: view.zoomFactor, muted: soundMuted, engine: engineByHand, container: container, pane: pane, group: window.groupOf(tabId)}, window.treeState(tabId))
     }
 
     readonly property string cookieStoreId: Browser.cookieStoreId(container)
@@ -961,9 +1053,9 @@ Item {
         return {
             id: tabId, index: window.indexOfTab(tabId), windowId: window.windowId, active: window.currentTab === wt,
             highlighted: window.currentTab === wt, pinned: pinned, url: urlBefore !== "" ? urlBefore : url, title: title,
-            favIconUrl: web.icon.toString().startsWith("image://favicon/") ? web.icon.toString().substring(16) : "",
-            status: status, incognito: window.privateMode, audible: web.recentlyAudible, discarded: unloaded,
-            mutedInfo: {muted: soundMuted}, width: web.width, height: web.height, lastAccessed: lastAccessed,
+            favIconUrl: view.icon.toString().replace(/^image:\/\/favicon\//, "").replace(/^(?!https?:|data:).*$/, ""),
+            status: status, incognito: window.privateMode, audible: view.recentlyAudible, discarded: unloaded,
+            mutedInfo: {muted: soundMuted}, width: view.width, height: view.height, lastAccessed: lastAccessed,
             openerTabId: openerTabId >= 0 ? openerTabId : undefined, hidden: false, isArticle: readerAvailable, isInReaderMode: isReader,
             cookieStoreId: window.privateMode ? "firefox-private" : cookieStoreId,
         }
@@ -1145,7 +1237,7 @@ Item {
     }
 
     Component.onCompleted: {
-        if (!wantsKweb) { app.profileFor(window.privateMode, container); qtWanted = true }
+        if (!wantsKweb) makeQtView()
         window.registerTab(wt)
     }
     // Its row is gone: it's no longer a tab, and its view goes once this turn is over.
@@ -1157,6 +1249,7 @@ Item {
         if (app.pipTab === wt) app.stopPip(false)
         setWakeLock(false)
         stopMidi()
+        app.printingGone(wt)
         window.unregisterTab(wt)
     }
     Component.onDestruction: leave()
@@ -1405,8 +1498,8 @@ Item {
                         wt.applySiteSettings()
                     }
                     // (A same-document navigation, perhaps: wt.sameDocumentNavigated.)
-                    if (!loading) Qt.callLater(wt.sameDocumentNavigated, u)
-                    if (wt.urlBefore === "") wt.sendUpdate({url: wt.sourceOf(u)})
+                    if (!loading) Qt.callLater(wt.sameDocumentNavigated, web, u, wt.loadsStarted)
+                    if (wt.urlBefore === "") { wt.pageCame(); wt.sendUpdate({url: wt.sourceOf(u)}) }
                     // (The icon may have gone before the address changed.)
                     if (u.startsWith("kite:reader?")) wt.showSiteIcon()
                 }
@@ -1438,48 +1531,25 @@ Item {
                     if (info.status === WebEngineView.LoadSucceededStatus) wt.redirectHops = 0
                     switch (info.status) {
                     case WebEngineView.LoadStartedStatus:
-                        wt.loadsStarted++
-                        wt.loadStartedAt = Date.now()
-                        wt.crashed = false
-                        wt.loadError = null
-                        wt.askingHttp = null
-                        wt.readerAvailable = false
-                        // (A link it was asked about comes through here too.)
-                        if (!Browser.isExternalUrl(u)) wt.externalPrompt = ""
-                        // A wake lock prompt belongs to the page being left, and any
-                        // other to its site: none stays up over another site's page.
-                        // Browsing before the welcome page is finished: it's left
-                        // there, with the default level and nothing imported.
-                        if (/^https?:/i.test(u) && Browser.welcomePending()) { Browser.welcomeAbandon(); wt.app.leaveWelcome(wt) }
-                        if (wt.pendingPermissions.some(p => p.wakeLock || (p.originUrl !== undefined && wt.originOf(p.originUrl) !== wt.originOf(u))))
-                            wt.pendingPermissions = wt.pendingPermissions.filter(p => !p.wakeLock && (p.originUrl === undefined || wt.originOf(p.originUrl) === wt.originOf(u)))
-                        wt.leftForMidi(u)
+                        wt.pageStarted(u)
                         wt.releasePointerLock()
-                        if (wt._elementPicker && wt._elementPicker.visible) wt._elementPicker.visible = false
                         wt.loginForm = false
                         wt.heldAuth = null
                         wt.frameLoginForm = false
                         wt.loginFrames = ({})
                         wt._knownFrames = ({})
                         wt.logins = []
-                        wt.navEvent("onBeforeNavigate", {url: u, parentFrameId: -1})
-                        wt.navEvent("onCommitted", {url: u, transitionType: "link", transitionQualifiers: []})
-                        wt._lastCommitted = u
+                        wt.pageCommitted(u)
+                        // (An address asked for is the view's at once. A link's once its page comes.)
+                        if (url.toString() === u) wt.pageCame()
                         wt.sendUpdate({status: "loading", url: u})
                         break
                     case WebEngineView.LoadSucceededStatus:
                         if (wt.faviconOut) wt.iconFromPage()
-                        wt.navEvent("onDOMContentLoaded", {url: u})
-                        wt.navEvent("onCompleted", {url: u})
-                        Browser.recordVisit(u, title, wt.window.privateMode)
-                        wt.sendUpdate({status: "complete"})
-                        wt.focusPageAfterLoad()
-                        wt.window.pageLoaded(wt)
+                        wt.pageFinished(u, title)
                         break
                     case WebEngineView.LoadFailedStatus:
-                        wt.navEvent("onErrorOccurred", {url: u, error: info.errorString})
-                        wt.sendUpdate({status: "complete"})
-                        wt.focusPageAfterLoad()
+                        wt.pageFailed(u, info.errorString)
                         // Kite made https of this address (HTTPS-only, or a name
                         // typed alone) and there is no secure connection: http
                         // instead, asked or not.
@@ -1601,7 +1671,9 @@ Item {
                         return
                     }
                     const bg = dest === WebEngineNewWindowRequest.InNewBackgroundTab
-                    wt.window.openTab("", {request: request, background: unseen || (bg && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true, container: wt.container})
+                    // (From a page of Kite's or an extension's, to one kweb shows: kweb's.)
+                    const to = request.requestedUrl.toString(), own = wt.kwebShows(to)
+                    wt.window.openTab(own ? to : "", {request: own ? undefined : request, background: unseen || (bg && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true, container: wt.container})
                 }
 
                 onWindowCloseRequested: wt.close()
@@ -1612,7 +1684,7 @@ Item {
                     if (request.toggleOn && !wt.shownInPane) { request.reject(); return }
                     request.accept()
                     if (request.toggleOn) wt.window.enterContentFullScreen(wt)
-                    else wt.window.exitContentFullScreen(true)
+                    else if (wt.window.fullScreenTab === wt) wt.window.exitContentFullScreen(true)
                 }
 
                 onPermissionRequested: permission => {
@@ -1703,9 +1775,7 @@ Item {
                         wt.crashed = true
                         console.warn(wt.window.privateMode ? wt.app.privateTabsLog : wt.app.tabsLog, "tab " + wt.tabId + ": its renderer process " + how + " (exit code " + code + ") on " + web.url)
                     }
-                    wt.setWakeLock(false)
-                    wt.stopMidi()
-                    wt.releasePointerLock()
+                    wt.pageGone()
                     // (Its extension pages and content scripts are gone with it, unannounced.)
                     Extensions.viewClosed(bridge.viewKey)
                 }
@@ -2146,7 +2216,7 @@ Item {
     property string plFrameId: ""   // its relay's id
     property int plRequest: 0       // the request being answered
     property bool plLocked: false
-    property bool plQuiet: false    // (kweb's page knows that its lock ends: KwebPage.qml)
+    property bool plQuiet: false    // the lock ends by the page's asking for another, which it knows of
     function plDown(frame, m, a) {
         if (!frame || !frame.isValid) return
         // (Qt's frames don't run it without a callback.)
@@ -2170,7 +2240,12 @@ Item {
         }
         if (msg.m !== "lock" || !msg.a || typeof msg.a.id !== "number") return
         withPlFrame(msg.f, frame => {
+            // (A page that holds it asks again, with another option or from another frame.)
+            const before = plLocked ? plFrame : null
+            plQuiet = true
             const why = askPointerLock(!!msg.a.unadjusted)
+            plQuiet = false
+            if (before && !plLocked && (why || before !== frame)) plDown(before, "lost", {})
             if (why) { plDown(frame, "answer", {id: msg.a.id, error: why}); return }
             plFrame = frame
             plFrameId = msg.f
@@ -2197,9 +2272,13 @@ Item {
         }
         function onUnlocked(owner, why) {
             if (owner !== wt) return
-            if (wt.shownByKweb) { if (!wt.plQuiet) wt.view.pointerFree(why || "The pointer lock request was cancelled.") }
-            else if (wt.plLocked) wt.plDown(wt.plFrame, "lost", {})
-            else wt.plDown(wt.plFrame, "answer", {id: wt.plRequest, error: why || "The pointer lock request was cancelled."})
+            if (wt.plQuiet) {}
+            else if (wt.shownByKweb) wt.view.pointerFree(why || "The pointer lock request was cancelled.")
+            else {
+                if (!wt.plLocked) wt.plDown(wt.plFrame, "answer", {id: wt.plRequest, error: why || "The pointer lock request was cancelled."})
+                // (Also of the lock it had before that request.)
+                wt.plDown(wt.plFrame, "lost", {})
+            }
             wt.plFrame = null
             wt.plFrameId = ""
             wt.plLocked = false
@@ -2259,12 +2338,13 @@ Item {
         if (pendingPermissions.some(p => p.midi)) pendingPermissions = pendingPermissions.filter(p => !p.midi)
         if (midiSite !== "" && (Browser.hostOf(url) || url) !== midiSite) stopMidi()
     }
-    function answerMidi(requests, granted) {
+    // (`site`: who asked. The page of another one is told nothing, and gets nothing.)
+    function answerMidi(site, requests, granted) {
+        if (site !== midiSiteNow()) return
         if (!granted) {
             for (const r of requests) midiToPage("kite-midi-answer", JSON.stringify({id: r.id, granted: false}))
             return
         }
-        const site = midiSiteNow()
         const sysex = requests.some(r => r.sysex)
         if (midiSite === "") {
             const ports = Browser.midiStart(tabId, site, sysex)
@@ -2287,17 +2367,17 @@ Item {
         if (!Number.isInteger(r.id)) return
         const sysex = r.sysex === true
         const request = {id: r.id, sysex: sysex}
-        if (!secureHere()) { answerMidi([request], false); return }
         const site = midiSiteNow()
+        if (!secureHere()) { answerMidi(site, [request], false); return }
         const choice = midiChoice(site, sysex)
-        if (choice !== 0) { answerMidi([request], choice === 1); return }
-        const open = pendingPermissions.find(p => p.midi && p.sysex === sysex)
+        if (choice !== 0) { answerMidi(site, [request], choice === 1); return }
+        const open = pendingPermissions.find(p => p.midi && p.sysex === sysex && p.origin === site)
         if (open) { open.requests.push(request); return }
         const entry = {origin: site, midi: true, sysex: sysex, requests: [request]}
         entry.permission = {
             permissionType: sysex ? "midiSysex" : "midi",
-            grant: () => { setMidiChoice(site, sysex, 1); answerMidi(entry.requests, true) },
-            deny: () => { setMidiChoice(site, sysex, 2); answerMidi(entry.requests, false) },
+            grant: () => { setMidiChoice(site, sysex, 1); answerMidi(site, entry.requests, true) },
+            deny: () => { setMidiChoice(site, sysex, 2); answerMidi(site, entry.requests, false) },
         }
         pendingPermissions = pendingPermissions.concat([entry])
     }
@@ -2322,7 +2402,7 @@ Item {
         target: wt.app
         enabled: wt.midiSite !== ""
         function onMidiChoiceChanged(site) { wt.recheckMidi(site) }
-        function onSiteSettingsChanged(site) { wt.recheckMidi(site) }
+        function onSiteSettingsEdited(site) { wt.recheckMidi(site) }
     }
     Connections {
         target: Browser
@@ -2420,6 +2500,11 @@ Item {
         }
         if (!_authDialog) _authDialog = authDialogComponent.createObject(wt, {tab: wt})
         _authDialog.ask(request)
+    }
+    // The page that needs it goes: the answer is no.
+    function dropSignIn() {
+        if (heldAuth) { const r = heldAuth; heldAuth = null; r.dialogReject() }
+        if (_authDialog && _authDialog.request) { const r = _authDialog.request; authenticationGone(r); r.dialogReject() }
     }
     // Nobody waits for it any more (kweb: the tab has gone elsewhere, or loads again).
     function authenticationGone(request) {

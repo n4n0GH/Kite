@@ -70,7 +70,10 @@ pub fn edit(url: &str, initiator: &str) -> Option<(String, String)> {
     } else if let Some(target) = q.get("remove") {
         let before = pinned.len();
         pinned.retain(|p| !same_site(p["url"].as_str().unwrap_or(""), target));
-        if pinned.len() == before && !hidden.iter().any(|h| same_site(h, target)) {
+        // (One the user added, too, if it would come back at once as a site visited often.)
+        let visited = pinned.len() == before
+            || kite_core::history::top_sites(&a.shared.db(), MAX_TILES * 3).unwrap_or_default().iter().any(|s| same_site(&s.url, target));
+        if visited && !hidden.iter().any(|h| same_site(h, target)) {
             hidden.push(target.clone());
             REMOVED_THIS_RUN.lock().unwrap_or_else(|e| e.into_inner()).push(target.clone());
         }
@@ -91,13 +94,12 @@ pub fn edit(url: &str, initiator: &str) -> Option<(String, String)> {
         let mut removed = REMOVED_THIS_RUN.lock().unwrap_or_else(|e| e.into_inner());
         hidden.retain(|h| !removed.iter().any(|r| same_site(h, r)));
         removed.clear();
-    } else if let Some(order) = q.get("order") {
+    } else {
+        let order = q.get("order")?;
         // Tiles dragged into a new order (a JSON array of their URLs).
         let order: Vec<String> = serde_json::from_str(order).unwrap_or_default();
         let _ = settings.set("speeddial.order", serde_json::json!(order.into_iter().take(64).collect::<Vec<_>>()));
         return Some((String::new(), String::new()));
-    } else {
-        return None;
     }
     let _ = settings.set("speeddial.pinned", serde_json::Value::Array(pinned));
     let _ = settings.set("speeddial.hidden", serde_json::json!(hidden));

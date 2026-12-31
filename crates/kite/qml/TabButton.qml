@@ -99,7 +99,7 @@ Item {
             anchors.rightMargin: Kirigami.Units.smallSpacing * 2
             spacing: Kirigami.Units.smallSpacing
             Kirigami.Icon { source: "folder"; isMask: true; color: root.groupInfo ? root.groupInfo.color : Kirigami.Theme.textColor; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
-            QQC2.Label { text: root.groupInfo ? root.groupInfo.name : ""; Layout.fillWidth: true; elide: Text.ElideRight }
+            QQC2.Label { text: root.groupInfo ? root.groupInfo.name : ""; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight }
             Kirigami.Icon { source: root.groupCollapsed ? "arrow-down" : "arrow-right"; opacity: 0.7; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
             QQC2.Label { text: root.groupSize; opacity: 0.6; font: Kirigami.Theme.smallFont }
         }
@@ -113,7 +113,7 @@ Item {
         TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.toggleGroup() }
         TapHandler { acceptedButtons: Qt.RightButton; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.browser.openGroupMenu(root.group, parent) }
         HoverHandler { id: groupTabHover }
-        QQC2.ToolTip.text: (root.groupInfo ? root.groupInfo.name : "") + (root.groupCollapsed ? ": click to expand" : ": click to collapse")
+        QQC2.ToolTip.text: PlainText.tipText(root.groupInfo ? root.groupInfo.name : "") + (root.groupCollapsed ? ": click to expand" : ": click to collapse")
         QQC2.ToolTip.visible: groupTabHover.hovered
         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
     }
@@ -131,7 +131,7 @@ Item {
             spacing: Kirigami.Units.smallSpacing
             Kirigami.Icon { visible: !root.iconOnly; source: root.groupCollapsed ? "arrow-right" : "arrow-down"; opacity: 0.7; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
             Kirigami.Icon { source: root.groupCollapsed ? "folder" : "folder-open"; isMask: true; color: root.groupInfo ? root.groupInfo.color : Kirigami.Theme.textColor; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
-            QQC2.Label { visible: !root.iconOnly; text: root.groupInfo ? root.groupInfo.name : ""; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
+            QQC2.Label { visible: !root.iconOnly; text: root.groupInfo ? root.groupInfo.name : ""; textFormat: Text.PlainText; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
             QQC2.Label { visible: !root.iconOnly; text: root.groupSize; opacity: 0.6; font: Kirigami.Theme.smallFont }
         }
         HoverHandler { id: headerHover }
@@ -320,7 +320,7 @@ Item {
                 Layout.preferredWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 2
                 Layout.preferredHeight: Layout.preferredWidth
                 padding: 0
-                onClicked: { const t = root.browser.tabById(root.tabId); t.view.audioMuted = !t.view.audioMuted }
+                onClicked: { const t = root.browser.tabById(root.tabId); t.soundMuted = !t.soundMuted }
             }
             CloseButton {
                 visible: !root.pinned && !root.iconOnly && (hover.hovered || root.current)
@@ -344,7 +344,7 @@ Item {
     }
 
     HoverHandler { id: hover }
-    QQC2.ToolTip.text: PlainText.plain(root.containerInfo ? root.title + "\n" + root.containerInfo.name + " container" : root.title)
+    QQC2.ToolTip.text: PlainText.tipText(root.containerInfo ? root.title + "\n" + root.containerInfo.name + " container" : root.title)
     QQC2.ToolTip.visible: hover.hovered && !dragHandler.active
     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay * 2
 
@@ -509,10 +509,10 @@ Item {
                 whyNot = targets.length === 1 && unloadable.length === 0 ? root.browser.whyNotUnloadTab(targets[0], targets) : ""
             }
             function inGroup() { return targets.some(id => root.browser.groupOf(id) !== "") }
-            QQC2.MenuItem { text: "New Tab"; icon.name: "list-add"; onTriggered: root.browser.openTab(root.browser.app.newTabUrl(), {index: root.index + 1}) }
+            QQC2.MenuItem { text: "New Tab"; icon.name: "list-add"; onTriggered: root.browser.newTab({index: root.index + 1, pane: root.pane}) }
             QQC2.MenuSeparator {}
-            QQC2.MenuItem { text: "Reload Tab"; icon.name: "view-refresh"; onTriggered: root.browser.tabById(root.tabId).view.reload() }
-            QQC2.MenuItem { id: duplicateItem; text: "Duplicate Tab"; icon.name: "tab-duplicate"; onTriggered: { const t = root.browser.tabById(root.tabId); root.browser.openTab(t.url, {container: t.container, index: root.index + 1}) } }
+            QQC2.MenuItem { text: "Reload Tab"; icon.name: "view-refresh"; onTriggered: root.browser.tabById(root.tabId).reload() }
+            QQC2.MenuItem { id: duplicateItem; text: "Duplicate Tab"; icon.name: "tab-duplicate"; onTriggered: { const t = root.browser.tabById(root.tabId); root.browser.openTab(t.url, {container: t.container, index: root.index + 1, pane: root.pane}) } }
             // Split view: the tab to the other pane (starting split view).
             QQC2.MenuItem {
                 text: root.browser.split ? (menu.n > 1 ? "Move " + menu.n + " Tabs to Other Side" : "Move to Other Side") : (menu.n > 1 ? "Open " + menu.n + " Tabs in Split View" : "Open in Split View")
@@ -563,7 +563,7 @@ Item {
                 app: root.browser.privateMode ? null : root.browser.app
                 parentMenu: menu
                 after: duplicateItem
-                onChosen: c => { const t = root.browser.tabById(root.tabId); root.browser.openTab(t.url, {container: c, index: root.index + 1, background: false}) }
+                onChosen: c => { const t = root.browser.tabById(root.tabId); root.browser.openTab(t.url, {container: c, index: root.index + 1, pane: root.pane, background: false}) }
             }
             // To a saved session (not from a private window).
             property SendToSessionMenu _sendMenu: SendToSessionMenu {
@@ -602,7 +602,7 @@ Item {
                 enabled: menu.unloadable.length > 0
                 onTriggered: root.browser.unloadTabs(menu.unloadable)
             }
-            QQC2.MenuItem { text: root.muted ? "Unmute Tab" : "Mute Tab"; icon.name: root.muted ? "audio-volume-high" : "audio-volume-muted"; onTriggered: { const t = root.browser.tabById(root.tabId); t.view.audioMuted = !t.view.audioMuted } }
+            QQC2.MenuItem { text: root.muted ? "Unmute Tab" : "Mute Tab"; icon.name: root.muted ? "audio-volume-high" : "audio-volume-muted"; onTriggered: { const t = root.browser.tabById(root.tabId); t.soundMuted = !t.soundMuted } }
             QQC2.MenuItem {
                 id: newWindowItem
                 text: menu.n > 1 ? "Move " + menu.n + " Tabs to New Window" : "Move to New Window"

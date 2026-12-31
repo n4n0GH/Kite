@@ -3,7 +3,11 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const src = fs.readFileSync(__dirname + '/sourcemap.js', 'utf8').replace('.pragma library', '');
-const M = new Function(src + '\nreturn {resolve, decodeMappings, parse, lookup, mapAddress, mapStack, shortName};')();
+const M = new Function(src + '\nreturn {resolve, decodeMappings, parse, lookup, mapStack, shortName};')();
+
+// The one of the tools' script in the page.
+const page = fs.readFileSync(__dirname + '/../src/js/kweb_devtools.js', 'utf8');
+const mapAddress = new Function(page.match(/  const mapComment = [\s\S]*?\n  }\n/)[0] + '\nreturn mapAddressIn;')();
 
 // A map made by hand: out.js line 1 "var a=1;function b(){throw new Error}" from
 // src/a.ts lines 1 and 3. Segments: col 0 -> a.ts 1:0; col 8 -> a.ts 3:0 name "b";
@@ -47,11 +51,10 @@ test('addresses resolve like a browser', () => {
 });
 
 test("the map's address is the last comment's, or the header's", () => {
-  assert.strictEqual(M.mapAddress('a()\n//# sourceMappingURL=one.map\nb()\n//# sourceMappingURL=two.map\n'), 'two.map');
-  assert.strictEqual(M.mapAddress('.a{}\n/*# sourceMappingURL=s.css.map */'), 's.css.map');
-  assert.strictEqual(M.mapAddress('x()\n//@ sourceMappingURL=old.map'), 'old.map');
-  assert.strictEqual(M.mapAddress('var s = "//# sourceMappingURL=no.map" + x;'), '');
-  assert.strictEqual(M.mapAddress('x()', 'h.map'), 'h.map');
+  assert.strictEqual(mapAddress('a()\n//# sourceMappingURL=one.map\nb()\n//# sourceMappingURL=two.map\n'), 'two.map');
+  assert.strictEqual(mapAddress('.a{}\n/*# sourceMappingURL=s.css.map */'), 's.css.map');
+  assert.strictEqual(mapAddress('x()\n//@ sourceMappingURL=old.map'), 'old.map');
+  assert.strictEqual(mapAddress('var s = "//# sourceMappingURL=no.map" + x;'), '');
 });
 
 test('an index map looks in the section the place is in', () => {

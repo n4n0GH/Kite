@@ -93,7 +93,7 @@ again every two days, into `sitefilter` beside the profiles (shared by all child
 The three that are on come to about 550,000 sites. They're kept as sorted hashes of the names (about
 4 MB in memory, and in `filter.bin` for the next start), so a check is a few lookups. A name stands
 for all under it: `example.com` also for `img.cdn.example.com`. Every request goes through the
-check (`kite_intercept` in `src/ffi.rs`), not only pages: nothing loads from a listed site into
+check (`kite_intercept` in `src/ffi.rs`, `src/kweb_requests.rs` for kweb's pages), not only pages: nothing loads from a listed site into
 another page either, and extensions' own requests are held to the same. A page load gets a page
 that says why (`kite:blocked`), with "Allow this site…" for the parent.
 
@@ -145,7 +145,9 @@ Each of these is off for a new child's profile and can be allowed in Settings:
   history, downloads and closed tabs alone.
 
 The checks are in Rust (`ParentalSession::allows`), so a menu entry that was missed changes
-nothing; the interface greys out what it knows of.
+nothing; the interface greys out what it knows of. Left open on purpose, even with settings
+locked: the shield's switch for a site, going on past a certificate warning, and making or
+choosing a start page file.
 
 While Parental Controls is unlocked with the password, the profile may do all of this, so that a
 parent can install an extension or change a setting. It locks again when Settings is closed.

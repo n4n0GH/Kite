@@ -9,7 +9,12 @@ function __kiteInstallCorsShim(call) {
   const unb64 = (s) => { const bin = atob(s); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return a; };
   async function native(url, method, headers, body) {
     let bodyB64 = null;
-    if (body !== undefined && body !== null) bodyB64 = b64(await new Response(body).arrayBuffer());
+    if (body !== undefined && body !== null) {
+      // (What kind of thing it is, a form's parts with their boundary say, only the body knows.)
+      const r = new Response(body), type = r.headers.get('content-type');
+      if (type && !headers.some(([k]) => k.toLowerCase() === 'content-type')) headers = [...headers, ['content-type', type]];
+      bodyB64 = b64(await r.arrayBuffer());
+    }
     return call('_.fetch', { url: String(url), method: method || 'GET', headers, body: bodyB64 });
   }
   const origFetch = globalThis.fetch;
@@ -32,6 +37,8 @@ function __kiteInstallCorsShim(call) {
   class KiteXHR extends EventTarget {
     constructor() { super(); this._x = null; this._h = []; this.readyState = 0; this.status = 0; this.statusText = ''; this.response = null; this.responseText = ''; this.responseType = ''; this.responseURL = ''; this.timeout = 0; this.withCredentials = false; this.upload = new EventTarget(); this._rh = []; }
     open(method, url, async, user, pw) {
+      this._x = null; this._h = []; this._rh = []; this._sent = (this._sent || 0) + 1;
+      this.status = 0; this.statusText = ''; this.response = null; this.responseText = ''; this.responseURL = '';
       this._m = String(method).toUpperCase(); this._u = new URL(url, location.href).href;
       if (!crossOrigin(this._u)) { this._x = new OrigXHR(); this._x.open(method, url, async !== false, user, pw); this._wire(); }
       this.readyState = 1; this._emit('readystatechange');
@@ -40,6 +47,8 @@ function __kiteInstallCorsShim(call) {
       const x = this._x;
       for (const ev of ['load', 'error', 'abort', 'timeout', 'progress', 'loadstart', 'loadend', 'readystatechange']) {
         x.addEventListener(ev, () => {
+          // (Of the request before, if this one is used again.)
+          if (x !== this._x) return;
           for (const k of ['readyState', 'status', 'statusText', 'responseURL']) this[k] = x[k];
           if (x.readyState === 4 || ev === 'load') { try { this.responseText = (x.responseType === '' || x.responseType === 'text') ? x.responseText : ''; } catch (e) {} this.response = x.response; }
           this._emit(ev);
@@ -50,12 +59,15 @@ function __kiteInstallCorsShim(call) {
     getResponseHeader(k) { if (this._x) return this._x.getResponseHeader(k); const f = this._rh.find((h) => h[0].toLowerCase() === String(k).toLowerCase()); return f ? f[1] : null; }
     getAllResponseHeaders() { return this._x ? this._x.getAllResponseHeaders() : this._rh.map((h) => h[0] + ': ' + h[1]).join('\r\n'); }
     overrideMimeType(m) { if (this._x) this._x.overrideMimeType(m); }
-    abort() { if (this._x) this._x.abort(); else { this._aborted = true; this._emit('abort'); } }
+    abort() { if (this._x) this._x.abort(); else if (this._going) { this._sent++; this._going = false; this.readyState = 4; this._emit('readystatechange'); this._emit('abort'); this._emit('loadend'); this.readyState = 0; } }
     send(body) {
       if (this._x) { this._x.responseType = this.responseType; this._x.timeout = this.timeout; this._x.withCredentials = this.withCredentials; return this._x.send(body); }
+      const sent = this._sent;
+      this._going = true;
       this._emit('loadstart');
       native(this._u, this._m, this._h, body).then((r) => {
-        if (this._aborted) return;
+        if (this._sent !== sent) return;
+        this._going = false;
         const bytes = unb64(r.body);
         this._rh = r.headers; this.status = r.status; this.statusText = r.statusText || ''; this.responseURL = r.url;
         const text = () => new TextDecoder().decode(bytes);
@@ -67,10 +79,10 @@ function __kiteInstallCorsShim(call) {
           default: this.responseText = text(); this.response = this.responseText;
         }
         this.readyState = 4; this._emit('readystatechange'); this._emit('load'); this._emit('loadend');
-      }, () => { if (this._aborted) return; this.readyState = 4; this.status = 0; this._emit('readystatechange'); this._emit('error'); this._emit('loadend'); });
+      }, () => { if (this._sent !== sent) return; this._going = false; this.readyState = 4; this.status = 0; this._emit('readystatechange'); this._emit('error'); this._emit('loadend'); });
     }
     _emit(type) { const e = new Event(type); const h = this['on' + type]; if (typeof h === 'function') { try { h.call(this, e); } catch (x) { console.error(x); } } this.dispatchEvent(e); }
   }
-  KiteXHR.UNSENT = 0; KiteXHR.OPENED = 1; KiteXHR.HEADERS_RECEIVED = 2; KiteXHR.LOADING = 3; KiteXHR.DONE = 4;
+  for (const [name, value] of Object.entries({ UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 })) KiteXHR[name] = KiteXHR.prototype[name] = value;
   globalThis.XMLHttpRequest = KiteXHR;
 }

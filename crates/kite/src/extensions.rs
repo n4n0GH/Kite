@@ -364,13 +364,17 @@ impl qobject::Extensions {
                 Effect::Native(op) => crate::native_hosts::run(op),
                 Effect::Ui { view, ctx, call_id, ext, method, args } => {
                     if let Some(result) = handle_ui_in_rust(&method, &args) {
-                        let more = app().runtime().ui_reply(&view, &ctx, call_id as i64, result);
+                        let more = app().runtime().ui_reply(&view, &ctx, call_id, result);
                         self.as_mut().apply(more);
                     } else {
                         self.as_mut().ui_request(q(view), q(ctx), call_id as i32, q(ext), q(method), js(&args));
                     }
                 }
                 Effect::Changed(what) => {
+                    // (Taken out of the history: no visited links in kweb either.)
+                    if what == "history" {
+                        crate::browser::history_removed();
+                    }
                     if what == "extensions" || what == "scripts" || what == "background" {
                         let r = *self.revision() + 1;
                         self.as_mut().set_revision(r);
@@ -466,15 +470,15 @@ impl qobject::Extensions {
         let qwc = crate::ffi::qwebchannel_js();
         let mut out = vec![];
         let mut tokens = vec![];
-        if a.shared.settings().get_bool("extensions.enabled") {
-            for e in rt.registry.enabled().filter(|e| !in_private || e.runs_in_private()) {
-                let Some(token) = rt.token_of(&e.info.id) else { continue };
-                // (None: the engine has no world left for this one's scripts.)
-                let Some(world) = rt.world_of(&e.info.id) else { continue };
-                tokens.push(token.to_owned());
-                for s in scripts::content_scripts(e, token, world, &rt.dynamic_scripts(&e.info.id)) {
-                    out.push(json!({"name": s.name, "sourceCode": s.source, "worldId": s.world, "runsOnSubFrames": s.all_frames, "injectionPoint": s.injection_point}));
-                }
+        for e in rt.running().filter(|e| !in_private || e.runs_in_private()) {
+            let Some(token) = rt.token_of(&e.info.id) else { continue };
+            // (None: the engine has no world left for this one's scripts.)
+            let Some(world) = rt.world_of(&e.info.id) else { continue };
+            tokens.push(token.to_owned());
+            for s in scripts::content_scripts(e, token, world, &rt.dynamic_scripts(&e.info.id), in_private) {
+                out.push(
+                    json!({"name": s.name, "sourceCode": s.source, "worldId": s.world, "runsOnSubFrames": s.all_frames, "injectionPoint": s.injection_point}),
+                );
             }
         }
         // The bridge must be inserted first so it listens before content scripts run.
@@ -486,13 +490,9 @@ impl qobject::Extensions {
     }
 
     fn background_pages(&self) -> QString {
-        let a = app();
-        if !a.shared.settings().get_bool("extensions.enabled") {
-            return q("[]");
-        }
-        let rt = a.runtime();
-        let list: Vec<Value> =
-            rt.registry.enabled().filter_map(|e| scripts::background_url(e).map(|u| json!({"ext": e.info.id, "name": e.manifest.name, "url": u}))).collect();
+        let rt = app().runtime();
+        let page = |e| scripts::background_url(e).map(|url| json!({"ext": e.info.id, "run": rt.run_of(&e.info.id), "name": e.manifest.name, "address": url}));
+        let list: Vec<Value> = rt.running().filter_map(page).collect();
         js(&Value::Array(list))
     }
 
@@ -502,7 +502,7 @@ impl qobject::Extensions {
 
     fn new_tab_override(&self, in_private: bool) -> QString {
         let rt = app().runtime();
-        let url = rt.registry.enabled().filter(|e| !in_private || e.runs_in_private()).find_map(|e| e.manifest.newtab_override.as_ref().map(|p| e.url(p)));
+        let url = rt.running().filter(|e| !in_private || e.runs_in_private()).find_map(|e| e.manifest.newtab_override.as_ref().map(|p| e.url(p)));
         q(url.unwrap_or_default())
     }
 
@@ -519,8 +519,7 @@ impl qobject::Extensions {
     fn omnibox_keywords(&self, in_private: bool) -> QString {
         let rt = app().runtime();
         js(&Value::Array(
-            rt.registry
-                .enabled()
+            rt.running()
                 .filter(|e| !in_private || e.runs_in_private())
                 .filter_map(|e| e.manifest.omnibox_keyword.as_ref().map(|k| json!({"ext": e.info.id, "keyword": k, "name": e.manifest.name})))
                 .collect(),
@@ -575,13 +574,13 @@ impl qobject::Extensions {
 
     fn url_runs_in_private(&self, url: &QString) -> bool {
         let Ok(u) = url::Url::parse(&url.to_string()) else { return false };
-        app().runtime().registry.by_uuid(u.host_str().unwrap_or("")).is_some_and(|e| e.info.enabled && e.runs_in_private())
+        app().runtime().running_at(u.host_str().unwrap_or(""), true).is_some()
     }
 
     fn url_has_permission(&self, url: &QString, permission: &QString) -> bool {
         let Ok(u) = url::Url::parse(&url.to_string()) else { return false };
         u.scheme() == "moz-extension"
-            && app().runtime().registry.by_uuid(u.host_str().unwrap_or("")).is_some_and(|e| e.info.enabled && e.has_permission(&permission.to_string()))
+            && app().runtime().running_at(u.host_str().unwrap_or(""), false).is_some_and(|e| e.has_permission(&permission.to_string()))
     }
 
     fn frames_to_inject(&self, id: &QString, tab: i32, listed: &QString, asked: &QString) -> QString {
@@ -615,27 +614,16 @@ impl qobject::Extensions {
             return QString::default();
         }
         let id = id.to_string();
-        let url = {
-            let mut rt = app().runtime();
-            let url = rt.on_uninstall(&id);
-            let _ = rt.registry.uninstall(&id);
-            url
-        };
-        self.apply(vec![
-            Effect::Changed("extensions".into()),
-            Effect::Changed("scripts".into()),
-            Effect::Changed("background".into()),
-            Effect::Changed("actions".into()),
-            Effect::Changed("menus".into()),
-        ]);
+        let (url, fx) = app().runtime().uninstall(&id);
+        self.apply(fx);
         q(url.unwrap_or_default())
     }
 
     fn grant_permissions(self: Pin<&mut Self>, id: &QString, perms: &QString) {
         let list: Vec<String> = serde_json::from_str(&perms.to_string()).unwrap_or_default();
         let id = id.to_string();
-        let _ = app().runtime().registry.grant_optional(&id, &list, true);
-        self.apply(vec![Effect::Changed("scripts".into())]);
+        let fx = app().runtime().grant(&id, &list);
+        self.apply(fx);
     }
 
     fn options_url(&self, id: &QString) -> QString {
@@ -827,8 +815,8 @@ impl qobject::Extensions {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let out = match amo::search(&query, page.max(1) as u32, &sort) {
-                Ok((list, count)) => json!({"query": query, "page": page, "count": count, "results": list}),
-                Err(e) => json!({"query": query, "page": page, "error": e.to_string(), "results": []}),
+                Ok((list, count)) => json!({"query": query, "page": page, "sort": sort, "count": count, "results": list}),
+                Err(e) => json!({"query": query, "page": page, "sort": sort, "error": e.to_string(), "results": []}),
             };
             let _ = thread.queue(move |o| o.amo_results(js(&out)));
         });
@@ -875,7 +863,7 @@ impl qobject::Extensions {
 /// Where a fetch goes after an answer that sends it on (`status`, with its `Location`):
 /// the address, and whether the request stays what it was (307, 308) or becomes a
 /// plain GET, as browsers make it.
-fn fetch_sent_on(from: &str, status: u16, location: Option<&str>) -> Option<(String, bool)> {
+pub(crate) fn fetch_sent_on(from: &str, status: u16, location: Option<&str>) -> Option<(String, bool)> {
     if !matches!(status, 301 | 302 | 303 | 307 | 308) {
         return None;
     }
@@ -892,7 +880,7 @@ fn native_fetch(ext: &str, d: &Value) -> Result<Value, String> {
     // Redirects are followed here, one at a time: each address is held to what the
     // first one was (below), where the agent would have followed them wherever they led.
     let agent: ureq::Agent =
-        kite_core::net::config().http_status_as_error(false).max_redirects(0).timeout_global(Some(std::time::Duration::from_secs(60))).build().into();
+        kite_core::net::config_for(&url).http_status_as_error(false).max_redirects(0).timeout_global(Some(std::time::Duration::from_secs(60))).build().into();
     let mut body: Option<Vec<u8>> = d["body"].as_str().map(|b| base64::engine::general_purpose::STANDARD.decode(b).unwrap_or_default());
     let first_host = kite_core::util::host_of(&url);
     let mut hops = 0;
@@ -905,10 +893,10 @@ fn native_fetch(ext: &str, d: &Value) -> Result<Value, String> {
         }
         // (Kite fetches this itself, past the request interceptor: a child's profile is
         // kept from the same sites here.)
-        if app().parental.filter.is_on() && app().parental.filter.check(&kite_core::util::host_of(&url)).is_some() {
+        if crate::ffi::blocked_for_child(&url).is_some() {
             return Err(REFUSED.into());
         }
-        let mut req = ureq::http::Request::builder().method(method.as_str()).uri(url.as_str()).header("User-Agent", amo::USER_AGENT);
+        let mut req = ureq::http::Request::builder().method(method.as_str()).uri(url.as_str()).header("User-Agent", amo::USER_AGENT.as_str());
         // (What says who is asking stays with the host it was meant for.)
         let same_host = kite_core::util::host_of(&url) == first_host;
         for pair in d["headers"].as_array().into_iter().flatten() {
@@ -942,23 +930,51 @@ fn native_fetch(ext: &str, d: &Value) -> Result<Value, String> {
     Ok(json!({"status": status, "statusText": "", "url": url, "headers": headers, "body": base64::engine::general_purpose::STANDARD.encode(bytes)}))
 }
 
-/// Whether a child's profile is kept from this address (parental controls). Kite's own
-/// fetches for extensions go past the request interceptor, which is where pages are held to it.
-fn kept_from_child(url: &str) -> bool {
-    app().parental.filter.is_on() && app().parental.filter.check(&kite_core::util::host_of(url)).is_some()
-}
-
 /// A part of the path an extension names for a download: no hidden file or folder, and
 /// nothing that isn't a letter of a name.
 fn download_name_part(part: &str) -> String {
     kite_core::util::download_file_name(part)
 }
 
-/// downloads.download for http(s) and data: URLs, done natively.
+/// Downloads extensions began that are under way: `downloads.cancel` sets it to true.
+static DOWNLOADS: std::sync::Mutex<Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>> = std::sync::Mutex::new(Vec::new());
+
+fn downloads_under_way() -> std::sync::MutexGuard<'static, Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>> {
+    DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A file for a download: a new one under that name, or one like it ("name (1)").
+fn new_file(mut path: std::path::PathBuf, overwrite: bool) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+    let part = |p: Option<&std::ffi::OsStr>| p.map(|p| p.to_string_lossy().into_owned());
+    let (stem, ext) = (part(path.file_stem()).unwrap_or_default(), part(path.extension()).map_or_else(String::new, |e| format!(".{e}")));
+    if overwrite {
+        return std::fs::File::create(&path).map(|file| (path, file));
+    }
+    for i in 1.. {
+        // (Made here and now, so that no other download takes the name meanwhile.)
+        match std::fs::File::create_new(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => path = path.with_file_name(format!("{stem} ({i}){ext}")),
+            made => return made.map(|file| (path, file)),
+        }
+    }
+    unreachable!("a free name is found or an error ends it")
+}
+
+/// The site's cookies a request to this address carries: what the user is signed in to is
+/// what the extension downloads from, as in Firefox.
+fn cookies_for(url: &str) -> String {
+    let jar = app().shared.cookies();
+    jar.iter().filter(|c| c.matches_url(url)).map(|c| format!("{}={}", c.name, c.value)).collect::<Vec<_>>().join("; ")
+}
+
+/// downloads.download for http(s) and data: URLs, done natively. (`saveAs` isn't asked for:
+/// it goes into the downloads folder as others do.)
 fn native_download(d: &Value) -> Result<Value, String> {
     use base64::Engine;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
     let url = d["url"].as_str().unwrap_or_default().to_owned();
-    if !url.starts_with("data:") && kept_from_child(&url) {
+    if !url.starts_with("data:") && crate::ffi::blocked_for_child(&url).is_some() {
         return Err("Download blocked".into());
     }
     let a = app();
@@ -972,21 +988,33 @@ fn native_download(d: &Value) -> Result<Value, String> {
     });
     // Keep the file inside the downloads directory.
     let rel: std::path::PathBuf = suggested.split(['/', '\\']).filter(|c| !c.is_empty() && *c != "..").map(download_name_part).collect();
-    let mut path = dir.join(&rel);
-    if path.exists() && d["conflictAction"].as_str() != Some("overwrite") {
-        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-        let mut i = 1;
-        while path.exists() {
-            path = path.with_file_name(format!("{stem} ({i}){ext}"));
-            i += 1;
-        }
+    if rel.as_os_str().is_empty() {
+        return Err("filename must not be empty".into());
     }
+    let method = d["method"].as_str().unwrap_or("GET").to_uppercase();
+    if !matches!(method.as_str(), "GET" | "POST") {
+        return Err(format!("Kite can't download with {method}"));
+    }
+    let body = d["body"].as_str().map(str::to_owned).filter(|_| method == "POST");
+    // ([{name, value}]; what Kite or the connection says is not the extension's to say.)
+    let mut headers = vec![];
+    for h in d["headers"].as_array().into_iter().flatten() {
+        let (Some(name), Some(value)) = (h["name"].as_str(), h["value"].as_str()) else { return Err("Invalid headers".into()) };
+        if matches!(name.to_ascii_lowercase().as_str(), "host" | "cookie" | "content-length" | "connection" | "transfer-encoding" | "origin") {
+            return Err("Forbidden request header name".into());
+        }
+        headers.push((name.to_owned(), value.to_owned()));
+    }
+    let private = a.private || d["incognito"] == true;
+    let path = dir.join(&rel);
+    let made = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| new_file(path, d["conflictAction"] == "overwrite"));
+    let (path, mut file) = made.map_err(|e| format!("The file can't be made: {e}"))?;
+    let cancelled = std::sync::Arc::new(AtomicBool::new(false));
     let id = {
         let mut dl = a.shared.downloads();
         let id = dl.next_id();
         dl.upsert(kite_core::downloads::DownloadRecord {
-            private: false,
+            private,
             id,
             url: url.clone(),
             path: path.to_string_lossy().into_owned(),
@@ -1001,11 +1029,15 @@ fn native_download(d: &Value) -> Result<Value, String> {
         });
         id
     };
+    downloads_under_way().push((id, cancelled.clone()));
+    let mut told: Vec<Effect> = vec![Effect::Changed("downloads".into())];
+    if !private {
+        let shown = json!({"id": id, "url": url, "filename": path.to_string_lossy(), "state": "in_progress", "bytesReceived": 0, "totalBytes": -1, "startTime": kite_core::util::now_ms(), "incognito": false});
+        told.extend(a.runtime().browser_event("downloadCreated", &json!({"args": [shown]})));
+    }
+    apply_effects_async(told);
     std::thread::spawn(move || {
         let result: anyhow::Result<i64> = (|| {
-            if let Some(p) = path.parent() {
-                std::fs::create_dir_all(p)?;
-            }
             if let Some(rest) = url.strip_prefix("data:") {
                 let (meta, data) = rest.split_once(',').ok_or_else(|| anyhow::anyhow!("bad data URL"))?;
                 let bytes: Vec<u8> = if meta.ends_with(";base64") {
@@ -1013,30 +1045,63 @@ fn native_download(d: &Value) -> Result<Value, String> {
                 } else {
                     percent_encoding::percent_decode_str(data).collect()
                 };
-                std::fs::write(&path, &bytes)?;
+                file.write_all(&bytes)?;
                 return Ok(bytes.len() as i64);
             }
             // Redirects one at a time, each address held to what the first was; and
             // written as it arrives, not held in memory first.
             // (However long it takes: a large file is no stalled one. Connecting and the
             // start of an answer keep their limits.)
-            let agent: ureq::Agent = kite_core::net::config().max_redirects(0).http_status_as_error(false).timeout_global(None).build().into();
-            let mut at = url.clone();
+            let agent: ureq::Agent = kite_core::net::config_for(&url).max_redirects(0).http_status_as_error(false).timeout_global(None).build().into();
+            let first_host = kite_core::util::host_of(&url);
+            let (mut at, mut method, mut body) = (url.clone(), method, body);
             let mut hops = 0;
             let mut r = loop {
-                let r = agent.get(&at).header("User-Agent", amo::USER_AGENT).call()?;
+                let mut request = ureq::http::Request::builder().method(method.as_str()).uri(at.as_str());
+                if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent")) {
+                    request = request.header("User-Agent", amo::USER_AGENT.as_str());
+                }
+                // (What says who is asking stays with the host it was meant for.)
+                let same_host = kite_core::util::host_of(&at) == first_host;
+                for (name, value) in headers.iter().filter(|(name, _)| same_host || !name.eq_ignore_ascii_case("authorization")) {
+                    request = request.header(name, value);
+                }
+                let cookies = if private { String::new() } else { cookies_for(&at) };
+                if !cookies.is_empty() {
+                    request = request.header("Cookie", cookies);
+                }
+                let r = match &body {
+                    Some(body) => agent.run(request.body(body.clone())?)?,
+                    None => agent.run(request.body(())?)?,
+                };
                 let location = r.headers().get("location").and_then(|l| l.to_str().ok());
-                let Some((to, _)) = fetch_sent_on(&at, r.status().as_u16(), location) else { break r };
+                let Some((to, same_request)) = fetch_sent_on(&at, r.status().as_u16(), location) else { break r };
+                if !same_request {
+                    (method, body) = ("GET".into(), None);
+                }
                 anyhow::ensure!(to.starts_with("http://") || to.starts_with("https://"), "sent on to an address that isn't the web's");
-                anyhow::ensure!(!kept_from_child(&to), "sent on to a site this profile is kept from");
+                anyhow::ensure!(crate::ffi::blocked_for_child(&to).is_none(), "sent on to a site this profile is kept from");
                 hops += 1;
                 anyhow::ensure!(hops <= 10, "sent on too many times");
                 at = to;
             };
             anyhow::ensure!(r.status().is_success(), "the server answered {}", r.status());
-            let mut file = std::fs::File::create(&path)?;
-            Ok(std::io::copy(&mut r.body_mut().with_config().limit(4 * 1024 * 1024 * 1024).reader(), &mut file)? as i64)
+            let mut from = r.body_mut().with_config().limit(u64::MAX).reader();
+            let (mut done, mut block) = (0, vec![0; 64 * 1024]);
+            loop {
+                anyhow::ensure!(!cancelled.load(Ordering::Relaxed), "cancelled");
+                let got = match from.read(&mut block) {
+                    Ok(0) => break,
+                    Ok(got) => got,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                file.write_all(&block[..got])?;
+                done += got as i64;
+            }
+            Ok(done)
         })();
+        downloads_under_way().retain(|(other, _)| *other != id);
         let state = match result {
             Ok(n) => {
                 let mut dl = app().shared.downloads();
@@ -1053,14 +1118,22 @@ fn native_download(d: &Value) -> Result<Value, String> {
             }
             Err(e) => {
                 log::warn!("download of {} failed: {e}", &url[..url.floor_char_boundary(120)]);
+                // (What came of it is no file anyone could use.)
+                let _ = std::fs::remove_file(&path);
+                let state = if cancelled.load(Ordering::Relaxed) { "cancelled" } else { "interrupted" };
                 let mut dl = app().shared.downloads();
                 if let Some(r) = dl.items.iter().find(|r| r.id == id).cloned() {
-                    dl.upsert(kite_core::downloads::DownloadRecord { state: "interrupted".into(), ..r });
+                    dl.upsert(kite_core::downloads::DownloadRecord { state: state.into(), finished: kite_core::util::now_ms(), ..r });
                 }
+                // (As extensions know it.)
                 "interrupted"
             }
         };
-        let fx = app().runtime().browser_event("downloadChanged", &json!({"args": [{"id": id, "state": {"current": state}}]}));
+        let mut fx = vec![Effect::Changed("downloads".into())];
+        if !private {
+            let change = json!({"id": id, "state": {"previous": "in_progress", "current": state}});
+            fx.extend(app().runtime().browser_event("downloadChanged", &json!({"args": [change]})));
+        }
         apply_effects_async(fx);
     });
     Ok(json!(id))
@@ -1076,6 +1149,16 @@ fn handle_ui_in_rust(method: &str, args: &Value) -> Option<Result<Value, String>
                 return Some(native_download(&d));
             }
             Some(Err(format!("Cannot download {url}")))
+        }
+        // (Those an extension began; the others are Main.qml's.)
+        "downloads.cancel" | "downloads.pause" | "downloads.resume" => {
+            let id = args[0].as_u64()?;
+            let cancelled = downloads_under_way().iter().find(|(other, _)| *other == id)?.1.clone();
+            if method != "downloads.cancel" {
+                return Some(Err("This download can't be paused".into()));
+            }
+            cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+            Some(Ok(Value::Null))
         }
         "cookies.set" => {
             let mut c = args.clone();
@@ -1128,43 +1211,31 @@ fn handle_ui_in_rust(method: &str, args: &Value) -> Option<Result<Value, String>
             crate::containers::removed(args.as_str().unwrap_or_default());
             Some(Ok(Value::Null))
         }
-        m if m.starts_with("browsingData.") => {
-            let what = &m["browsingData.".len()..];
-            let since = args.get(0).and_then(|o| o["since"].as_f64()).unwrap_or(0.0) as i64;
-            let types = args.get(1).cloned().unwrap_or(Value::Null);
-            let want = |k: &str| what == "remove" && types[k].as_bool() == Some(true) || what.eq_ignore_ascii_case(&format!("remove{k}"));
-            let a = app();
-            // Only a container's, or certain sites' (the runtime has refused what can't be
-            // kept to that).
-            let container = args[0]["container"].as_str();
-            let hosts = args[0]["hostnames"].as_array();
-            if container.is_some() || hosts.is_some() {
-                let storage = want("localStorage") || want("indexedDB");
-                match (container, hosts) {
-                    (_, Some(hosts)) if want("cookies") => {
-                        crate::containers::forget_cookies_of(container, hosts.iter().filter_map(|h| h.as_str().map(str::to_lowercase)).collect());
+        // What to clear, and within which limits (`Runtime::what_to_clear`, which has left out
+        // what can't be done or kept to, and says so in `refused`).
+        "browsingData.clear" => {
+            let what: Vec<&str> = args["clear"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let want = |k: &str| what.contains(&k);
+            let since = args["since"].as_i64().unwrap_or(0);
+            let container = args["container"].as_str();
+            // (Local storage and databases are kept together.)
+            let storage = want("localstorage") || want("indexeddb");
+            match args["hostnames"].as_array() {
+                Some(hosts) => {
+                    if want("cookies") {
+                        crate::containers::forget_cookies_of(container, hosts.iter().filter_map(|h| h.as_str().map(str::to_lowercase)).collect(), false);
                     }
-                    (Some(id), None) => crate::containers::clear_each(id, want("cookies"), storage, false),
-                    _ => {}
                 }
-                return Some(Ok(Value::Null));
+                None if container.is_some() => crate::containers::clear_each(container.unwrap_or_default(), want("cookies"), storage, false),
+                None => crate::containers::clear_all(want("cookies"), storage, want("cache")),
             }
             if want("history") {
-                let db = a.shared.db();
-                let _ = kite_core::history::delete_range(&db, since, i64::MAX);
-                drop(db);
-                crate::browser::history_removed();
-            }
-            if want("cookies") {
-                crate::ffi::delete_all_cookies();
-            }
-            if want("cache") {
-                crate::ffi::clear_http_cache();
+                crate::browser::forget_history(&crate::browser::since(since));
             }
             if want("downloads") {
-                a.shared.downloads().clear_finished();
+                app().shared.downloads().clear_finished(since);
             }
-            Some(Ok(Value::Null))
+            Some(args["refused"].as_str().map_or(Ok(Value::Null), |why| Err(why.to_owned())))
         }
         _ => None,
     }

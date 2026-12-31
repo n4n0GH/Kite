@@ -58,16 +58,18 @@ fn mark_close_on_exec() {
     }
 }
 
+/// A file that can be run.
+fn runnable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
 /// A program by its path, or its name looked up on PATH.
 pub fn find_program(program: &str) -> Option<PathBuf> {
     let program = program.trim();
     if program.is_empty() {
         return None;
     }
-    let runnable = |p: &Path| {
-        use std::os::unix::fs::PermissionsExt;
-        p.is_file() && p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-    };
     if program.contains('/') {
         let p = crate::util::local_path(program);
         let p = match p.strip_prefix("~") {
@@ -83,8 +85,6 @@ pub fn find_program(program: &str) -> Option<PathBuf> {
 /// empty entry, or a relative one, would be the working folder, wherever Kite was
 /// started.
 pub fn find_on_path(path: &std::ffi::OsStr, program: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let runnable = |p: &Path| p.is_file() && p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
     std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(program)).find(|p| runnable(p))
 }
 
@@ -188,8 +188,6 @@ pub fn download_arguments(line: &str, url: &str, file_name: &str) -> Result<Vec<
     Ok(out)
 }
 
-/// Hand a download to the external download manager. It runs on its own
-/// (its own process group: it outlives Kite), with no input or output.
 /// A download's name as the program is given it (%f).
 fn manager_file_name(given: &str) -> String {
     let name = crate::util::download_file_name(given);
@@ -199,6 +197,8 @@ fn manager_file_name(given: &str) -> String {
     }
 }
 
+/// Hand a download to the external download manager. It runs on its own
+/// (its own process group: it outlives Kite), with no input or output.
 pub fn start_download_manager(program: &str, arguments: &str, url: &str, file_name: &str) -> Result<String, String> {
     let path = find_program(program).ok_or_else(|| {
         if program.trim().is_empty() {

@@ -135,7 +135,8 @@ impl BlockingHub {
         lock(&self.ready).contains(ext)
     }
 
-    pub fn is_connected(&self, ext: &str) -> bool {
+    #[cfg(test)]
+    fn is_connected(&self, ext: &str) -> bool {
         lock(&self.conns).get(ext).is_some_and(|v| !v.is_empty())
     }
 

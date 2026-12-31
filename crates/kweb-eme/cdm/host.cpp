@@ -5,7 +5,9 @@
 
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 extern "C" {
@@ -40,7 +42,7 @@ struct Buffer : cdm::Buffer {
   void Destroy() override { delete this; }
   uint32_t Capacity() const override { return bytes.size(); }
   uint8_t* Data() override { return bytes.data(); }
-  void SetSize(uint32_t new_size) override { size = new_size; }
+  void SetSize(uint32_t new_size) override { size = new_size < Capacity() ? new_size : Capacity(); }
   uint32_t Size() const override { return size; }
 };
 
@@ -83,17 +85,33 @@ struct File : cdm::FileIO {
   std::string name;
   std::vector<uint8_t> bytes;
   bool allowed = false;
+  bool closed = false;
   File(Host* h, cdm::FileIOClient* c) : host(h), client(c) {}
   void Open(const char*, uint32_t) override;
   void Read() override;
   void Write(const uint8_t* data, uint32_t size) override;
-  void Close() override { delete this; }
+  void Close() override;
+  // Answers in a task of its own, unless the file has been closed by then.
+  void answer(void (*how)(File*));
+  cdm::FileIOClient::Status status() const { return allowed ? cdm::FileIOClient::Status::kSuccess : cdm::FileIOClient::Status::kError; }
 };
 
 struct Host : cdm::Host_10 {
   void* owner;
+  // (Null once it is destroyed: what waits for its turn then comes to nothing.)
   cdm::ContentDecryptionModule_10* cdm = nullptr;
   explicit Host(void* o) : owner(o) {}
+  // Calls the CDM in a task of its own, if it is still there.
+  template <typename Call>
+  void later(Call call) {
+    struct Task { std::shared_ptr<Host*> host; Call call; };
+    kweb_cdm_later(owner, [](void* t) {
+      std::unique_ptr<Task> task(static_cast<Task*>(t));
+      if (*task->host != nullptr) task->call((*task->host)->cdm);
+    }, new Task{alive, std::move(call)});
+  }
+  std::shared_ptr<Host*> alive = std::make_shared<Host*>(this);
+  ~Host() { *alive = nullptr; }
   cdm::Buffer* Allocate(uint32_t capacity) override { return new Buffer(capacity); }
   void SetTimer(int64_t delay_ms, void* context) override { kweb_cdm_set_timer(owner, delay_ms, context); }
   cdm::Time GetCurrentWallTime() override { return static_cast<double>(time(nullptr)); }
@@ -122,26 +140,21 @@ struct Host : cdm::Host_10 {
   void OnSessionClosed(const char* id, uint32_t id_size) override { kweb_cdm_on_closed(owner, id, id_size); }
   // No platform verification and no output protection to tell of: answered "none".
   void SendPlatformChallenge(const char*, uint32_t, const char*, uint32_t) override {
-    kweb_cdm_later(owner, [](void* h) {
+    later([](cdm::ContentDecryptionModule_10* cdm) {
       cdm::PlatformChallengeResponse response{};
-      static_cast<Host*>(h)->cdm->OnPlatformChallengeResponse(response);
-    }, this);
+      cdm->OnPlatformChallengeResponse(response);
+    });
   }
   void EnableOutputProtection(uint32_t) override {}
   void QueryOutputProtectionStatus() override {
-    kweb_cdm_later(owner, [](void* h) { static_cast<Host*>(h)->cdm->OnQueryOutputProtectionStatus(cdm::kQuerySucceeded, 0, 0); }, this);
+    later([](cdm::ContentDecryptionModule_10* cdm) { cdm->OnQueryOutputProtectionStatus(cdm::kQuerySucceeded, 0, 0); });
   }
   void OnDeferredInitializationDone(cdm::StreamType stream, cdm::Status status) override {
     if (stream == cdm::kStreamTypeVideo) kweb_cdm_on_video_ready(owner, status);
   }
   cdm::FileIO* CreateFileIO(cdm::FileIOClient* client) override { return new File(this, client); }
   void RequestStorageId(uint32_t version) override {
-    struct Ask { Host* host; uint32_t version; };
-    kweb_cdm_later(owner, [](void* a) {
-      auto* ask = static_cast<Ask*>(a);
-      ask->host->cdm->OnStorageId(ask->version, nullptr, 0);
-      delete ask;
-    }, new Ask{this, version});
+    later([version](cdm::ContentDecryptionModule_10* cdm) { cdm->OnStorageId(version, nullptr, 0); });
   }
 };
 
@@ -154,24 +167,28 @@ void File::Open(const char* file_name, uint32_t size) {
     bytes.assign(data, data + length);
     kweb_cdm_free(data, length);
   }
-  kweb_cdm_later(host->owner, [](void* f) {
-    auto* file = static_cast<File*>(f);
-    file->client->OnOpenComplete(file->allowed ? cdm::FileIOClient::Status::kSuccess : cdm::FileIOClient::Status::kError);
-  }, this);
+  answer([](File* file) { file->client->OnOpenComplete(file->status()); });
 }
 void File::Read() {
-  kweb_cdm_later(host->owner, [](void* f) {
-    auto* file = static_cast<File*>(f);
-    file->client->OnReadComplete(cdm::FileIOClient::Status::kSuccess, file->bytes.data(), file->bytes.size());
-  }, this);
+  answer([](File* file) { file->client->OnReadComplete(file->status(), file->bytes.data(), file->bytes.size()); });
 }
 void File::Write(const uint8_t* data, uint32_t size) {
   bytes.assign(data, data + size);
   allowed = kweb_cdm_file_store(host->owner, name.data(), name.size(), data, size);
-  kweb_cdm_later(host->owner, [](void* f) {
-    auto* file = static_cast<File*>(f);
-    file->client->OnWriteComplete(file->allowed ? cdm::FileIOClient::Status::kSuccess : cdm::FileIOClient::Status::kError);
-  }, this);
+  answer([](File* file) { file->client->OnWriteComplete(file->status()); });
+}
+void File::answer(void (*how)(File*)) {
+  struct Answer { File* file; void (*how)(File*); };
+  kweb_cdm_later(host->owner, [](void* a) {
+    std::unique_ptr<Answer> answer(static_cast<Answer*>(a));
+    if (!answer->file->closed) answer->how(answer->file);
+  }, new Answer{this, how});
+}
+// (Goes after the answers that are on their way, which look at it: tasks are done in order.)
+void File::Close() {
+  if (closed) return;
+  closed = true;
+  kweb_cdm_later(host->owner, [](void* f) { delete static_cast<File*>(f); }, this);
 }
 
 void* host_for(int version, void* host) {
@@ -242,10 +259,6 @@ void kweb_cdm_close_session(void* h, uint32_t promise, const char* id, uint32_t 
   static_cast<Host*>(h)->cdm->CloseSession(promise, id, id_size);
 }
 
-void kweb_cdm_remove_session(void* h, uint32_t promise, const char* id, uint32_t id_size) {
-  static_cast<Host*>(h)->cdm->RemoveSession(promise, id, id_size);
-}
-
 void kweb_cdm_set_server_certificate(void* h, uint32_t promise, const uint8_t* data, uint32_t size) {
   static_cast<Host*>(h)->cdm->SetServerCertificate(promise, data, size);
 }
@@ -257,8 +270,6 @@ void kweb_cdm_get_status_for_policy(void* h, uint32_t promise, uint32_t hdcp) {
 }
 
 void kweb_cdm_timer_expired(void* h, void* context) { static_cast<Host*>(h)->cdm->TimerExpired(context); }
-
-void kweb_cdm_run_later(void (*task)(void*), void* data) { task(data); }
 
 // A sample decrypted (scheme: 1 cenc, 2 cbcs); its bytes written to `out` (of the size the
 // result says, up to `out_size`). The CDM's status: 0 done, 2 no key, 4 failed.

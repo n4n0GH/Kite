@@ -33,6 +33,8 @@ struct Planned {
     max: usize,
     /// The form has a field for the address's second line.
     second: bool,
+    /// And one for its third.
+    third: bool,
 }
 
 /// What the engine is given (servo-script's fill.rs).
@@ -104,6 +106,8 @@ pub fn address(address: &Address, plan: &str) -> String {
             let value = match field.purpose.as_str() {
                 // (Forms without a second address line get the whole street on line 1.)
                 "address-line1" if !field.second => one_line(address.value("street-address")),
+                // (And those without a third all that is after the first line on line 2.)
+                "address-line2" if !field.third => address.rest_of_street(),
                 "street-address" if !field.lines => one_line(address.value("street-address")),
                 // (Those that have the country code beside them.)
                 "tel" if field.max > 0 && address.value("tel").chars().count() > field.max => address.value("tel-national"),
@@ -124,6 +128,35 @@ pub fn new_password(password: &str, plan: &str) -> String {
 /// What `encodeURIComponent` made, as it was; as it is where it is none.
 fn decoded(text: &str) -> String {
     percent_encoding::percent_decode_str(text).decode_utf8().map_or_else(|_| text.to_owned(), |text| text.into_owned())
+}
+
+/// As `encodeURIComponent`.
+fn encoded(text: &str) -> String {
+    const KEPT: percent_encoding::AsciiSet = percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'!')
+        .remove(b'~')
+        .remove(b'*')
+        .remove(b'\'')
+        .remove(b'(')
+        .remove(b')');
+    percent_encoding::utf8_percent_encode(text, &KEPT).to_string()
+}
+
+/// A login's saved fields (`Entry::data`) for another user name: they are what is filled
+/// in first, so those that held the old one hold the new one now.
+pub(crate) fn with_username(data: &str, old: &str, new: &str) -> String {
+    if old.is_empty() {
+        return data.to_owned();
+    }
+    let new = encoded(new);
+    let pair = |pair: &str| match pair.split_once('=') {
+        Some((name, value)) if decoded(value) == old => format!("{name}={new}"),
+        _ => pair.to_owned(),
+    };
+    data.split('&').map(pair).collect::<Vec<_>>().join("&")
 }
 
 #[cfg(test)]
@@ -189,6 +222,13 @@ mod tests {
             values(address(&ann(), &plan)),
             [(1, "High Street 1".to_owned()), (2, "Flat 2".to_owned()), (3, "High Street 1\nFlat 2".to_owned()), (4, "+49 30 1234567".to_owned())]
         );
+        // Three lines, in forms with two fields for them and with three.
+        let three = Address { street: "Haus Eins\nHigh Street 1\nFlat 2".into(), ..ann() };
+        let two = json!([{"use": "address-line1", "at": 1, "second": true}, {"use": "address-line2", "at": 2, "second": true}]).to_string();
+        assert_eq!(values(address(&three, &two)), [(1, "Haus Eins".to_owned()), (2, "High Street 1, Flat 2".to_owned())]);
+        let all = json!([{"use": "address-line2", "at": 2, "second": true, "third": true}, {"use": "address-line3", "at": 3, "second": true, "third": true}])
+            .to_string();
+        assert_eq!(values(address(&three, &all)), [(2, "High Street 1".to_owned()), (3, "Flat 2".to_owned())]);
         // All of an address only where it can be seen.
         assert!(address(&ann(), &plan).matches("\"seen\":true").count() == 4);
     }

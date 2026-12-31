@@ -16,7 +16,7 @@ path = "src/main.rs"
 # (Cookies handed to kweb carry their expiry as an HTTP date: kwebview.rs.)
 httpdate = "1"
 kite-core = { path = "../kite-core" }
-kweb = { path = "../kweb", optional = true }
+kweb = { path = "../kweb" }
 cxx = "1"
 cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
@@ -26,6 +26,8 @@ anyhow.workspace = true
 url.workspace = true
 mime_guess = "2"
 percent-encoding = "2"
+# (What the developer tools show of an answer that is not in UTF-8.)
+encoding_rs = "0.8"
 log = "0.4"
 regex = "1"
 ureq = "3"
@@ -36,12 +38,6 @@ getrandom = "0.2"
 backtrace = "0.3"
 libc = "0.2"
 tempfile = "3"
-
-[features]
-# kweb, Kite's own web engine (crates/kweb), beside QtWebEngine. Without it
-# (--no-default-features) Kite builds as before, with QtWebEngine alone.
-default = ["kweb"]
-kweb = ["dep:kweb"]
 
 [build-dependencies]
 cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }

@@ -76,7 +76,7 @@ pub struct VideoDecoder {
 /// More than any decoder keeps back (some chunks never become a picture).
 const MOST_WAITING: usize = 256;
 
-/// Decoder threads by a picture's width, as Firefox has them.
+/// Decoder threads: as many as there are processors, up to eight.
 fn threads() -> usize {
     crate::worker::threads(std::thread::available_parallelism().map_or(2, |count| count.get().clamp(1, 8)))
 }
@@ -148,6 +148,11 @@ impl VideoDecoder {
         match self.codec {
             // (What isn't one at all, the decoders would pass over in silence.)
             VideoCodec::Vp8 if data[0] & 1 == 0 && data.get(3..6) != Some(&[0x9d, 0x01, 0x2a]) => return broken("Not a VP8 frame"),
+            VideoCodec::Vp8 => {
+                if let Some(why) = stream::vp8_size(&data).and_then(|(width, height)| crate::guard::picture_refused(width, height)) {
+                    return broken(why);
+                }
+            }
             VideoCodec::Vp9 if data[0] >> 6 != 2 => return broken("Not a VP9 frame"),
             VideoCodec::H264 => {
                 if let Some(header) = &self.header {
@@ -165,7 +170,18 @@ impl VideoDecoder {
                 }
             }
             VideoCodec::Vp9 if chunk.key => self.said = stream::vp9(&data).unwrap_or(self.said),
-            VideoCodec::Av1 if chunk.key => self.said = stream::av1(&data).unwrap_or(self.said),
+            VideoCodec::Av1 => {
+                if let Some((size, colours)) = stream::av1(&data) {
+                    // (The most a frame may have, by the stream's own word: neither a parser nor
+                    // the decoder looks whether that is too much.)
+                    if let Some(why) = crate::guard::picture_refused(size.0, size.1) {
+                        return broken(why);
+                    }
+                    if chunk.key {
+                        self.said = colours.unwrap_or(self.said);
+                    }
+                }
+            }
             _ => {}
         }
         self.count += 1;

@@ -34,6 +34,44 @@ impl Kind {
     }
 }
 
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Does what takes a while and is waited for by nobody, on no more than some threads: a page can
+/// ask for any number of names.
+pub(crate) struct Few(std::sync::Mutex<(std::collections::VecDeque<Job>, usize)>);
+
+impl Few {
+    const MOST: usize = 16;
+
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::Mutex::new((std::collections::VecDeque::new(), 0)))
+    }
+
+    fn jobs(&self) -> std::sync::MutexGuard<'_, (std::collections::VecDeque<Job>, usize)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn run(&'static self, name: &str, job: Job) {
+        let mut jobs = self.jobs();
+        jobs.0.push_back(job);
+        if jobs.1 >= Self::MOST {
+            return;
+        }
+        let run = || loop {
+            let mut jobs = self.jobs();
+            let Some(job) = jobs.0.pop_front() else {
+                jobs.1 -= 1;
+                return;
+            };
+            drop(jobs);
+            job();
+        };
+        if std::thread::Builder::new().name(name.into()).spawn(run).is_ok() {
+            jobs.1 += 1;
+        }
+    }
+}
+
 /// 32 random hexadecimal digits.
 pub(crate) fn random_hex() -> String {
     uuid::Uuid::new_v4().simple().to_string()

@@ -53,7 +53,9 @@ QQC2.Pane {
             // Rows stop short of the scrollbar while there is one (their hover and × beside it).
             readonly property real rowWidth: width - (listBar.size < 1 ? listBar.width : 0)
             property var rows: []
-            property string folder: ""
+            // The folders gone into, the one shown last (none: the roots).
+            property var path: []
+            readonly property string folder: path.length ? path[path.length - 1] : ""
             model: rows
             function reload() {
                 if (root.mode === "history") {
@@ -67,7 +69,7 @@ QQC2.Pane {
                     rows = []
                 }
             }
-            Connections { target: root; function onModeChanged() { list.folder = ""; list.reload() } }
+            Connections { target: root; function onModeChanged() { list.path = []; list.reload() } }
             Connections { target: Browser; function onBookmarksChanged() { list.reload() } function onHistoryChanged() {
                 if (root.mode !== "history") return
                 // (Deleting pages one after another keeps the list where it is.)
@@ -91,12 +93,12 @@ QQC2.Pane {
                 height: separator ? 0 : implicitHeight
                 icon.name: modelData.type === "folder" ? "folder-bookmark" : modelData.type === "up" ? "go-up" : root.mode === "history" ? "document-open-recent" : "text-html"
                 text: modelData.title || modelData.url || ""
-                QQC2.ToolTip.text: PlainText.plain(Browser.shownUrl(modelData.url || ""))
+                QQC2.ToolTip.text: PlainText.tipText(Browser.shownUrl(modelData.url || ""))
                 QQC2.ToolTip.visible: hovered && !!modelData.url
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 onClicked: {
-                    if (modelData.type === "folder") { list.folder = modelData.id; list.reload() }
-                    else if (modelData.type === "up") { list.folder = ""; list.reload() }
+                    if (modelData.type === "folder") { list.path = list.path.concat([modelData.id]); list.reload() }
+                    else if (modelData.type === "up") { list.path = list.path.slice(0, -1); list.reload() }
                     else if (root.win.currentTab) root.win.currentTab.load(modelData.url)
                 }
                 TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: if (modelData.url) root.win.openTab(modelData.url, {background: true}) }

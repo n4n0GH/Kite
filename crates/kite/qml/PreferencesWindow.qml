@@ -25,7 +25,7 @@ ManagerWindow {
     // they show what's waiting (and controls that depend on it follow).
     property var pending: ({})
     // Changes that aren't settings (the search engines, a plugin turned on or
-    // off): name → what Apply does.
+    // off): name → {value, apply}, what a page shows meanwhile, and what Apply does.
     property var pendingActions: ({})
     readonly property bool changed: Object.keys(pending).length > 0 || Object.keys(pendingActions).length > 0
     function get(k) { return k in pending ? pending[k] : JSON.parse(Browser.setting(k)) }
@@ -35,8 +35,14 @@ ManagerWindow {
         else p[k] = v
         pending = p
     }
-    function stage(name, action) { const a = Object.assign({}, pendingActions); a[name] = action; pendingActions = a }
-    function unstage(name) { const a = Object.assign({}, pendingActions); delete a[name]; pendingActions = a }
+    function stage(name, value, apply) { const a = Object.assign({}, pendingActions); a[name] = {value: value, apply: apply}; pendingActions = a }
+    // What is waiting under that name, or else `saved`.
+    function staged(name, saved) { return name in pendingActions ? pendingActions[name].value : saved }
+    function unstage(name) { if (!(name in pendingActions)) return; const a = Object.assign({}, pendingActions); delete a[name]; pendingActions = a }
+    // The search engines, with what is changed of them.
+    function engines() { return staged("engines") || JSON.parse(Browser.engines()) }
+    // A word about what was done here, in this window (the browser's may be behind it).
+    function notice(text) { showPassiveNotification(text, 6000) }
     // Right away, for what acts at once anyway (a start page file being made).
     function setNow(k, v) { Browser.setSetting(k, JSON.stringify(v)) }
     function applyChanges() {
@@ -45,11 +51,19 @@ ManagerWindow {
         // settings again at once, and it must find the new ones (read before
         // they're saved, a control would show the old value, saved or not).
         for (const k in p) Browser.setSetting(k, JSON.stringify(p[k]))
-        for (const name in actions) actions[name]()
+        for (const name in actions) actions[name].apply()
         pending = ({})
         pendingActions = ({})
-        // (The filters are only rebuilt on request.)
-        if ("adblock.subscriptions" in p || "adblock.customRules" in p) Browser.reloadAdblock(false)
+    }
+    // (Changed in the Customize Toolbar window meanwhile: that is the later word.)
+    Connections {
+        target: Browser
+        function onSettingChanged(key) {
+            if (key !== "toolbar.items" || !(key in w.pending)) return
+            const p = Object.assign({}, w.pending)
+            delete p[key]
+            w.pending = p
+        }
     }
     function discardChanges() {
         pending = ({})
@@ -95,7 +109,8 @@ ManagerWindow {
         readonly property string value: uaCombo.currentIndex === 0 ? "" : uaCombo.currentIndex === customIndex ? uaText.text.trim() : presets[uaCombo.currentIndex - 1].userAgent
         // The user changed it.
         signal edited()
-        function load(ua) {
+        function load(chosen) {
+            const ua = Browser.keptUserAgent(chosen)
             const preset = presets.findIndex(p => p.userAgent === ua)
             uaCombo.currentIndex = !ua ? 0 : preset >= 0 ? preset + 1 : customIndex
             uaText.text = uaCombo.currentIndex === customIndex ? ua : ""
@@ -117,6 +132,14 @@ ManagerWindow {
     }
     component ListRow: SettingsListRow {}
     component RowButton: SettingsRowButton {}
+    // A setting's text field: what is typed waits for Apply at once (closing the window right
+    // after typing asked nothing, and lost it), without spaces around it once it is left.
+    component SettingField: QQC2.TextField {
+        property string key
+        text: w.get(key)
+        onTextEdited: w.set(key, text)
+        onEditingFinished: if (text !== text.trim()) w.set(key, text.trim())
+    }
     // A setting's checkbox.
     component Check: QQC2.CheckBox {
         property string key
@@ -590,7 +613,7 @@ ManagerWindow {
         title: "Export Settings"
         fileMode: FileDialog.SaveFile
         nameFilters: ["Kite settings (*.json)"]
-        currentFile: "file://" + (w.get("downloads.directory") || StandardPaths.writableLocation(StandardPaths.HomeLocation).toString().replace("file://", "")) + "/kite-settings.json"
+        currentFile: w.app.fileUrl((w.get("downloads.directory") || Browser.localPath(StandardPaths.writableLocation(StandardPaths.HomeLocation))) + "/kite-settings.json")
         onAccepted: importResult.show(Browser.exportSettings(selectedFile.toString()))
     }
     FileDialog {
@@ -623,12 +646,6 @@ ManagerWindow {
             }
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
-                visible: !!importConfirm.preview.scripts && importConfirm.preview.scripts.length > 0
-                type: Kirigami.MessageType.Warning
-                text: "It adds scripts that will run on: " + (importConfirm.preview.scripts || []).join(", ") + ". Those can read and change what you do there, so only go on if the file is your own or you trust who made it."
-            }
-            Kirigami.InlineMessage {
-                Layout.fillWidth: true
                 visible: !!importConfirm.preview.cautions && importConfirm.preview.cautions.length > 0
                 type: Kirigami.MessageType.Warning
                 // (Plain text: host and plugin names are the file's.)
@@ -641,7 +658,9 @@ ManagerWindow {
         }
         onAccepted: {
             const message = Browser.importSettings(file)
-            w.app.installUserScripts()
+            // (What was waiting to be applied goes: it would put old settings over the new ones.)
+            w.discardChanges()
+            w.app.allSiteSettingsChanged()
             importResult.show(message + " A few, like the proxy, take effect after restarting Kite.")
         }
     }
@@ -889,6 +908,8 @@ ManagerWindow {
                                 event.accepted = true
                                 const k = event.key
                                 if ([Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_AltGr, Qt.Key_Super_L, Qt.Key_Super_R, Qt.Key_Hyper_L, Qt.Key_Hyper_R, Qt.Key_CapsLock, Qt.Key_NumLock].includes(k)) return
+                                // (Enter alone can't be a shortcut: it takes the one shown, for who has no mouse.)
+                                if ((k === Qt.Key_Return || k === Qt.Key_Enter) && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier)) && recorder.seq !== "" && recorder.error === "") { recorder.assign(); return }
                                 if (k === Qt.Key_Escape && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) { recorder.close(); return }
                                 const key = k === Qt.Key_Backtab ? Qt.Key_Tab : k
                                 const mods = event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier)
@@ -918,7 +939,7 @@ ManagerWindow {
                         wrapMode: Text.Wrap
                         opacity: 0.7
                         font: Kirigami.Theme.smallFont
-                        text: "Escape cancels. Default: " + (recorder.action && recorder.action.keys.length ? recorder.action.keys.map(k => Browser.keySequenceDisplay(k)).join(", ") : "none") + "."
+                        text: "Enter assigns the keys shown, Escape cancels. Default: " + (recorder.action && recorder.action.keys.length ? recorder.action.keys.map(k => Browser.keySequenceDisplay(k)).join(", ") : "none") + "."
                     }
                 }
             }
@@ -950,7 +971,13 @@ ManagerWindow {
                     spFile.text = w.get(fileKey)
                     spCopy.checked = w.get(copyKey)
                 }
-                function edit() { Qt.openUrlExternally("file://" + encodeURI(w.app.startPageFile(target))) }
+                function edit() { Qt.openUrlExternally(w.app.fileUrl(w.app.startPageFile(target))) }
+                // The chosen file into Kite's copy of it. (False: it couldn't be, and that is said.)
+                function copyIn(path) {
+                    if (Browser.startPageImport(target, path)) return true
+                    w.notice("“" + path + "” couldn't be copied into Kite.")
+                    return false
+                }
                 Form {
                     RowLayout {
                         Kirigami.FormData.label: "HTML file:"
@@ -967,11 +994,11 @@ ManagerWindow {
                             id: spDialog
                             nameFilters: ["Web pages (*.html *.htm *.xhtml)", "All files (*)"]
                             onAccepted: {
-                                const path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
+                                const path = Browser.localPath(selectedFile)
+                                // A new file replaces the copy too.
+                                if (w.get(spm.copyKey) && !spm.copyIn(path)) return
                                 spFile.text = path
                                 w.setNow(spm.fileKey, path)
-                                // A new file replaces the copy too.
-                                if (w.get(spm.copyKey)) Browser.startPageImport(spm.target, path)
                             }
                         }
                     }
@@ -979,10 +1006,30 @@ ManagerWindow {
                         id: spCopy
                         text: "Keep a copy inside Kite"
                         onToggled: {
-                            // The chosen file is copied, or a starter page made.
-                            if (checked && !(spFile.text && Browser.startPageImport(spm.target, spFile.text))) spFile.text = Browser.startPageCreate(spm.target)
-                            if (checked && !w.get(spm.fileKey)) w.setNow(spm.fileKey, spFile.text)
-                            w.setNow(spm.copyKey, checked)
+                            // The chosen file is copied, or a starter page made; a copy that is
+                            // there may have been edited, so that is asked.
+                            if (!checked) { w.setNow(spm.copyKey, false); return }
+                            if (!spFile.text) spFile.text = Browser.startPageCreate(spm.target)
+                            else if (spFile.text !== Browser.startPageCopyPath(spm.target)) {
+                                if (Browser.fileModified(Browser.startPageCopyPath(spm.target)) > 0) { checked = false; spWhich.open(); return }
+                                if (!spm.copyIn(spFile.text)) { checked = false; return }
+                            }
+                            keep()
+                        }
+                        function keep() {
+                            checked = true
+                            if (!w.get(spm.fileKey)) w.setNow(spm.fileKey, spFile.text)
+                            w.setNow(spm.copyKey, true)
+                        }
+                        Kirigami.PromptDialog {
+                            id: spWhich
+                            title: "Replace the Page Kept in Kite?"
+                            subtitle: "Kite has a copy already, perhaps with changes of yours. The chosen file can take its place, or the copy can stay as it is."
+                            standardButtons: Kirigami.Dialog.Cancel
+                            customFooterActions: [
+                                Kirigami.Action { text: "Replace"; icon.name: "view-refresh"; onTriggered: { spWhich.close(); if (spm.copyIn(spFile.text)) spCopy.keep() } },
+                                Kirigami.Action { text: "Keep the Copy"; icon.name: "dialog-ok"; onTriggered: { spWhich.close(); spCopy.keep() } }
+                            ]
                         }
                     }
                     Hint {
@@ -992,7 +1039,9 @@ ManagerWindow {
                     }
                     RowLayout {
                         QQC2.Button {
-                            text: "Create New Page"
+                            // (Never over a page that is there: it may be the user's work.)
+                            readonly property bool isThere: (spCopy.checked, spFile.text, Browser.fileModified(Browser.startPageCopyPath(spm.target)) > 0)
+                            text: isThere ? "Use Page Kept in Kite" : "Create New Page"
                             icon.name: "document-new"
                             onClicked: {
                                 // A starter page kept inside Kite; it becomes the file.
@@ -1003,7 +1052,7 @@ ManagerWindow {
                                 w.setNow(spm.copyKey, true)
                                 spCopy.checked = true
                             }
-                            QQC2.ToolTip.text: "A simple start page with a clock, a search box and links, kept inside Kite"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                            QQC2.ToolTip.text: isThere ? "The page that is inside Kite already, as you left it" : "A simple start page with a clock, a search box and links, kept inside Kite"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         }
                         QQC2.Button {
                             text: "Edit"
@@ -1016,13 +1065,13 @@ ManagerWindow {
                             text: "Open Folder"
                             icon.name: "document-open-folder"
                             enabled: w.app.startPageUrl(spm.target) !== ""
-                            onClicked: Qt.openUrlExternally("file://" + encodeURI(w.app.startPageFile(spm.target).replace(/\/[^/]*$/, "")))
+                            onClicked: Qt.openUrlExternally(w.app.fileUrl(w.app.startPageFile(spm.target).replace(/\/[^/]*$/, "")))
                         }
                         QQC2.Button {
                             text: "Update Copy"
                             icon.name: "view-refresh"
                             visible: spCopy.checked && spFile.text !== "" && spFile.text !== Browser.startPageCopyPath(spm.target)
-                            onClicked: { if (Browser.startPageImport(spm.target, spFile.text)) w.app.toast("Copied again from the file", "view-refresh") }
+                            onClicked: if (spm.copyIn(spFile.text)) w.notice("Copied again from the file")
                             QQC2.ToolTip.text: "Copy the chosen file into Kite again (replaces the copy's edits)"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         }
                     }
@@ -1049,13 +1098,12 @@ ManagerWindow {
                     QQC2.RadioButton { text: "Address"; checked: !pc.file; onToggled: if (checked) w.set(pc.modeKey, "url") }
                     QQC2.RadioButton { text: "File"; checked: pc.file; onToggled: if (checked) w.set(pc.modeKey, "file") }
                 }
-                QQC2.TextField {
+                SettingField {
                     visible: !pc.file
                     Layout.fillWidth: true
                     Layout.minimumWidth: Kirigami.Units.gridUnit * 18
-                    text: w.get(pc.urlKey)
+                    key: pc.urlKey
                     placeholderText: pc.placeholder
-                    onEditingFinished: w.set(pc.urlKey, text)
                 }
                 RowLayout {
                     visible: pc.file
@@ -1093,7 +1141,7 @@ ManagerWindow {
             Form {
                 QQC2.ComboBox {
                     Kirigami.FormData.label: "Default search engine:"
-                    model: JSON.parse(Browser.engines()).map(e => e.name)
+                    model: w.engines().map(e => e.name)
                     currentIndex: Math.max(0, model.indexOf(w.get("general.searchEngine")))
                     onActivated: i => w.set("general.searchEngine", model[i])
                 }
@@ -1112,7 +1160,7 @@ ManagerWindow {
                 Hint { text: "To carry your settings, search engines and site settings to another computer. Not your window size, download folder, start page files or Safe Browsing key; bookmarks and logins have exports of their own." }
                 Check { Kirigami.FormData.label: "Crash reports:"; text: "Show the report after Kite crashes"; key: "general.crashReportNotice" }
                 RowLayout {
-                    QQC2.Button { text: "View Last Report"; icon.name: "tools-report-bug"; enabled: Browser.crashReport() !== ""; onClicked: if (w.app.activeWindow) w.app.activeWindow.showCrashReport(true) }
+                    QQC2.Button { text: "View Last Report"; icon.name: "tools-report-bug"; enabled: Browser.crashReport() !== "" && !!w.app.activeWindow; onClicked: { const win = w.app.activeWindow; win.raise(); win.requestActivate(); win.showCrashReport(true) } }
                     QQC2.Button { text: "Open Log Folder"; icon.name: "folder-open"; onClicked: Qt.openUrlExternally(Browser.logFolderUrl()) }
                 }
                 Hint { text: "Kite keeps a log of its warnings and errors, and a report of its last crash. They stay on this computer; addresses from private windows are scrambled in them." }
@@ -1256,7 +1304,7 @@ ManagerWindow {
           SectionHeader { text: "kweb" }
           Form {
             Check { Kirigami.FormData.label: "Engine:"; text: "Show web pages with kweb (experimental)"; key: "engine.kweb" }
-            Hint { text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet. Its pages follow the proxy, the content blocker, cookie rules, clearing data, Do Not Track, Global Privacy Control, https-only, Safe Browsing, removing tracking parameters, the Referer, languages, user agents, JavaScript, images and local storage settings, fingerprint protection, DNS over HTTPS and forced dark mode, as QtWebEngine's do. Saved logins and addresses are filled in as well, and spelling is checked. Not yet: extensions (but for their content scripts, below). Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows use it too, with their cookies, storage and cache kept apart and gone when the last private window closes, and so do container tabs, each container with its own." }
+            Hint { text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet. Its pages follow the proxy, the content blocker, cookie rules, clearing data, Do Not Track, Global Privacy Control, https-only, Safe Browsing, removing tracking parameters, the Referer, languages, user agents, JavaScript, images and local storage settings, fingerprint protection, DNS over HTTPS and forced dark mode, as QtWebEngine's do. Saved logins and addresses are filled in as well, spelling is checked, and extensions see, block and change what its pages load, and run their scripts in them (below). Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows use it too, with their cookies, storage and cache kept apart and gone when the last private window closes, and so do container tabs, each container with its own." }
           }
           SectionHeader { text: "Security" }
           Form {
@@ -1320,7 +1368,7 @@ ManagerWindow {
                     visible: !!widevineRow.there && !widevineRow.there.running && widevineRow.there.own !== ""
                     text: "Remove"
                     icon.name: "edit-delete"
-                    onClicked: { const e = Browser.removeWidevine(); if (e !== "") w.app.toast("Widevine couldn't be removed: " + e, "dialog-error") }
+                    onClicked: { const e = Browser.removeWidevine(); if (e !== "") w.notice("Widevine couldn't be removed: " + e) }
                 }
             }
             Check { text: "Offer to download Widevine when a page asks for it"; key: "engine.offerWidevine" }
@@ -1330,6 +1378,7 @@ ManagerWindow {
             Hint { text: "Animations, smooth scrolling and moving pictures go at your screen's refresh rate. On a screen faster than 60 Hz, this saves the processor work on pages that move, and they move less smoothly." }
             Check { Kirigami.FormData.label: "Controls:"; text: "Draw buttons, fields and check boxes as the desktop does"; key: "engine.kwebDesktopControls" }
             Check { text: "Use the desktop's accent colour for buttons, fields and check boxes"; key: "engine.kwebDesktopAccent" }
+            Hint { text: "Both apply when Kite is next started." }
           }
           SectionHeader { text: "Pages and Scripts" }
           Form {
@@ -1386,12 +1435,10 @@ ManagerWindow {
             }
             RowLayout {
                 visible: filePicker.currentIndex === 2
-                QQC2.TextField {
-                    id: pickerFolder
+                SettingField {
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 18
                     placeholderText: "Choose a folder"
-                    text: w.get("browsing.fileFolderPath")
-                    onEditingFinished: w.set("browsing.fileFolderPath", text.trim())
+                    key: "browsing.fileFolderPath"
                 }
                 QQC2.Button {
                     icon.name: "document-open-folder"
@@ -1402,7 +1449,7 @@ ManagerWindow {
                 }
                 FolderDialog {
                     id: pickerFolderDialog
-                    onAccepted: { pickerFolder.text = decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, "")); w.set("browsing.fileFolderPath", pickerFolder.text) }
+                    onAccepted: w.set("browsing.fileFolderPath", Browser.localPath(selectedFolder))
                 }
             }
             Hint { text: filePicker.currentIndex === 1 ? "Where a page's file picker, as for uploading a file, opens: the folder last used in one, until Kite closes. Private windows don't change it." : "Where a page's file picker, as for uploading a file, opens." }
@@ -1418,14 +1465,13 @@ ManagerWindow {
                 onEdited: w.set("web.userAgent", value)
             }
             Hint { text: "What Kite tells sites it is. Kite's own: in QtWebEngine, Chrome's, without “QtWebEngine”, which few browsers send and so would make you easier to recognise (some sites need it, though: “Kite, naming QtWebEngine”); in kweb, a current Firefox's, whose JavaScript engine kweb runs, with its connections made as Firefox makes them, so that sites and their bot checks take it for the Firefox it says it is. “kweb, naming Servo”: kweb by its engine's own name (QtWebEngine keeps Kite's own). Another browser's applies to both engines; in kweb, its connections are then kweb's plain ones. In kweb, a change applies when Kite is next started. Sites can also have one of their own, in Site Settings." }
-            QQC2.TextField {
+            SettingField {
                 Kirigami.FormData.label: "Languages for pages:"
                 Layout.fillWidth: true
                 Layout.maximumWidth: Kirigami.Units.gridUnit * 24
                 Accessible.name: "Languages for pages"
                 placeholderText: Browser.systemLanguages()
-                text: w.get("web.languages")
-                onEditingFinished: if (text.trim() !== w.get("web.languages")) w.set("web.languages", text.trim())
+                key: "web.languages"
             }
             Hint { text: "The languages you want pages in, the one you'd like most first, as in “de, en-US, en”. Sites that come in several go by this. Empty: your system's, shown in grey." }
           }
@@ -1457,7 +1503,6 @@ ManagerWindow {
             RowLayout {
                 Kirigami.FormData.label: "Touchpad:"
                 QQC2.SpinBox {
-                    id: padSpeed
                     from: 10; to: 500; stepSize: 10; editable: true
                     value: w.get("web.touchpadSpeed")
                     onValueModified: w.set("web.touchpadSpeed", value)
@@ -1597,9 +1642,9 @@ ManagerWindow {
                         required property var modelData
                         Layout.fillWidth: true
                         Kirigami.Icon { source: "user-identity"; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
-                        QQC2.Label { text: modelData.label; Layout.fillWidth: true; Layout.maximumWidth: Kirigami.Units.gridUnit * 18; elide: Text.ElideRight }
-                        KiteToolButton { icon.name: "document-edit"; onClicked: { ffEdit.entry = modelData; ffEdit.open() } QQC2.ToolTip.text: "Edit"; QQC2.ToolTip.visible: hovered }
-                        KiteToolButton { icon.name: "edit-delete"; onClicked: FormFill.remove(modelData.id); QQC2.ToolTip.text: "Remove"; QQC2.ToolTip.visible: hovered }
+                        QQC2.Label { text: modelData.label; textFormat: Text.PlainText; Layout.fillWidth: true; Layout.maximumWidth: Kirigami.Units.gridUnit * 18; elide: Text.ElideRight }
+                        RowButton { icon.name: "document-edit"; text: "Edit address"; onClicked: { ffEdit.entry = modelData; ffEdit.open() } }
+                        RowButton { icon.name: "edit-delete"; text: "Remove address"; onClicked: FormFill.remove(modelData.id) }
                     }
                 }
                 RowLayout {
@@ -1622,7 +1667,9 @@ ManagerWindow {
                     title: entry ? "Edit Address" : "Add Address"
                     standardButtons: Kirigami.Dialog.Save | Kirigami.Dialog.Cancel
                     padding: Kirigami.Units.largeSpacing
-                    onOpened: { for (const k of keys) ffFields[k].text = entry ? (entry[k] || "") : ""; ffFields.givenName.forceActiveFocus() }
+                    // (Open once more, as it was, when it couldn't be saved.)
+                    property bool again: false
+                    onOpened: { if (!again) for (const k of keys) ffFields[k].text = entry ? (entry[k] || "") : ""; again = false; ffFields.givenName.forceActiveFocus() }
                     property var ffFields: ({givenName: fGiven, familyName: fFamily, organization: fOrg, street: fStreet, city: fCity, region: fRegion, postalCode: fPostal, country: fCountry, email: fEmail, tel: fTel})
                     Kirigami.FormLayout {
                         QQC2.TextField { id: fGiven; Kirigami.FormData.label: "First name:"; Layout.preferredWidth: Kirigami.Units.gridUnit * 18 }
@@ -1641,7 +1688,7 @@ ManagerWindow {
                         for (const k of keys) d[k] = ffFields[k].text.trim()
                         if (entry) d.id = entry.id
                         const err = FormFill.save(JSON.stringify(d))
-                        if (err) w.app.toast(err, "dialog-error")
+                        if (err) { w.notice(err); again = true; Qt.callLater(open) }
                     }
                 }
             }
@@ -1668,12 +1715,12 @@ ManagerWindow {
             RowLayout {
                 visible: sbMode.currentIndex === 1
                 Kirigami.FormData.label: "API key:"
-                QQC2.TextField {
+                SettingField {
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 18
                     placeholderText: "Google Cloud API key"
                     echoMode: TextInput.PasswordEchoOnEdit
-                    text: w.get("browsing.safeBrowsingKey")
-                    onEditingFinished: { w.set("browsing.safeBrowsingKey", text.trim()); sbStatus.refresh() }
+                    key: "browsing.safeBrowsingKey"
+                    onActiveFocusChanged: if (!activeFocus) sbStatus.refresh()
                 }
                 QQC2.Button {
                     text: "Get a Key…"
@@ -1709,11 +1756,15 @@ ManagerWindow {
         id: search
         PageColumn {
             id: se
-            property var engines: JSON.parse(Browser.engines())
-            // (Saved with Apply.)
-            function edited(list) {
-                engines = list
-                w.stage("engines", () => Browser.saveEngines(JSON.stringify(list)))
+            readonly property var engines: w.engines()
+            // (Saved with Apply.) `renamed`: the new name of one, by its old one.
+            function edited(list, renamed) {
+                // The one searched with, by its name, goes along with a new name; and if it is
+                // removed the first one is what Kite takes, and says so.
+                const used = w.get("general.searchEngine"), now = (renamed || {})[used] || used
+                const next = list.some(e => e.name === now) ? now : (list[0] || {}).name
+                if (next && next !== used && engines.some(e => e.name === used)) w.set("general.searchEngine", next)
+                w.stage("engines", list, () => Browser.saveEngines(JSON.stringify(list)))
             }
             // Those the search field leaves, each with its place in the list.
             readonly property var shown: {
@@ -1749,9 +1800,9 @@ ManagerWindow {
                 delegate: ListRow {
                     required property var modelData
                     RowLayout {
-                        QQC2.Label { text: modelData.engine.name; Layout.preferredWidth: Kirigami.Units.gridUnit * 11; elide: Text.ElideRight; font.bold: true }
-                        QQC2.Label { text: modelData.engine.shortcut || "(no shortcut)"; opacity: modelData.engine.shortcut ? 1 : 0.7; Layout.preferredWidth: Kirigami.Units.gridUnit * 5; elide: Text.ElideRight }
-                        QQC2.Label { text: modelData.engine.url; Layout.fillWidth: true; elide: Text.ElideMiddle }
+                        QQC2.Label { text: modelData.engine.name; textFormat: Text.PlainText; Layout.preferredWidth: Kirigami.Units.gridUnit * 11; elide: Text.ElideRight; font.bold: true }
+                        QQC2.Label { text: modelData.engine.shortcut || "(no shortcut)"; textFormat: Text.PlainText; opacity: modelData.engine.shortcut ? 1 : 0.7; Layout.preferredWidth: Kirigami.Units.gridUnit * 5; elide: Text.ElideRight }
+                        QQC2.Label { text: modelData.engine.url; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideMiddle }
                         RowButton { icon.name: "document-edit"; text: "Edit search engine"; onClicked: { seEdit.index = modelData.index; seEdit.open() } }
                         RowButton { icon.name: "edit-delete"; text: "Remove search engine"; onClicked: se.edited(se.engines.filter((_, i) => i !== modelData.index)) }
                     }
@@ -1781,7 +1832,7 @@ ManagerWindow {
                     // (What isn't edited here, an engine's suggestions address, stays as it was.)
                     if (index >= 0) list[index] = Object.assign({}, list[index], d)
                     else list.push(Object.assign({suggestions_url: "", post_data: ""}, d))
-                    se.edited(list)
+                    se.edited(list, index >= 0 ? {[se.engines[index].name]: d.name} : {})
                     close()
                 }
                 customFooterActions: [
@@ -1804,14 +1855,18 @@ ManagerWindow {
             readonly property Item clearHistory: clearHistoryHeader
             SectionHeader { text: "History" }
             Form {
-                Check { Kirigami.FormData.label: "History:"; text: "Remember browsing history"; key: "privacy.saveHistory" }
-                Check { text: "Clear history, cookies and cache when Kite closes"; key: "privacy.clearOnExit" }
+                // (A child's profile may have to keep what tells where it went.)
+                readonly property bool mayForget: JSON.parse(Browser.parental()).allows.clearHistory
+                id: historyForm
+                Check { enabled: historyForm.mayForget; Kirigami.FormData.label: "History:"; text: "Remember browsing history"; key: "privacy.saveHistory" }
+                Check { enabled: historyForm.mayForget; text: "Clear history, cookies and cache when Kite closes"; key: "privacy.clearOnExit" }
+                Hint { visible: !historyForm.mayForget; text: "This profile keeps its history (parental controls)." }
             }
             SectionHeader { text: "Private Windows" }
             Form {
                 Check { Kirigami.FormData.label: "Window:"; text: "Purple chrome"; key: "privacy.privateWindowColor" }
                 Check { text: "Hide from screenshots and screen recordings"; key: "privacy.privateWindowHideFromCapture" }
-                Hint { text: "On KDE Plasma, as the window's Hide from Screencast button does, which shows it and can turn it off for a window. For private windows opened from now on." }
+                Hint { text: "On KDE Plasma, as the window's Hide from Screencast button does, which shows it and can turn it off for a window. For private windows opened from now on. The Flatpak has to be allowed to: flatpak override --user --talk-name=org.kde.KWin io.github.n4n0gh.kite" }
                 Check { Kirigami.FormData.label: "From your browsing:"; text: "Show often visited sites on the start page"; key: "privacy.privateHistoryTiles" }
                 Check { text: "Suggest pages from the history in the address bar"; key: "privacy.privateHistorySuggestions" }
                 Check { text: "Show notifications from pages and downloads"; key: "privacy.privateNotifications" }
@@ -1828,7 +1883,7 @@ ManagerWindow {
                 }
                 Check { visible: Browser.kwebAvailable(); enabled: w.get("privacy.cookies") === "noThirdParty"; text: "Allow cookies to a site whose sign-in window you used"; key: "privacy.windowCookies" }
                 Hint { visible: Browser.kwebAvailable(); text: "For “Continue with Google” and the like: a site whose window you clicked in then has its cookies in the page that opened it, for 30 days. kweb only." }
-                Check { id: siteCookies; text: "Use per-site cookie rules"; key: "privacy.siteCookieRules" }
+                Check { text: "Use per-site cookie rules"; key: "privacy.siteCookieRules" }
                 Hint { text: "Allow, block, or keep until Kite closes the cookies of single sites, in Site Settings." }
                 QQC2.Button { text: "Manage Cookies…"; icon.name: "preferences-web-browser-cookies"; onClicked: w.pageStack.push(cookiesPage) }
                 QQC2.Button {
@@ -1912,7 +1967,7 @@ ManagerWindow {
                             visible: !speechRow.there.running && speechRow.there.there > 0
                             text: "Remove"
                             icon.name: "edit-delete"
-                            onClicked: { const e = Browser.removeSpeechModel(speechRow.there.id); if (e !== "") w.app.toast("The speech model couldn't be removed: " + e, "dialog-error") }
+                            onClicked: { const e = Browser.removeSpeechModel(speechRow.there.id); if (e !== "") w.notice("The speech model couldn't be removed: " + e) }
                         }
                     }
                 }
@@ -1950,9 +2005,10 @@ ManagerWindow {
                     editable: true
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 20
                     model: ["https://cloudflare-dns.com/dns-query", "https://dns.quad9.net/dns-query", "https://dns.mullvad.net/dns-query", "https://dns.google/dns-query"]
-                    Component.onCompleted: editText = w.get("privacy.dnsServer")
-                    onAccepted: w.set("privacy.dnsServer", editText.trim())
-                    onActivated: i => w.set("privacy.dnsServer", model[i])
+                    property bool ready: false
+                    Component.onCompleted: { editText = w.get("privacy.dnsServer"); ready = true }
+                    // (As it is typed or chosen: Enter isn't what everybody ends it with.)
+                    onEditTextChanged: if (ready) w.set("privacy.dnsServer", editText.trim())
                 }
                 Check { text: "Look up the addresses of links in advance (DNS prefetching)"; key: "web.dnsPrefetch" }
                 Check { id: revoked; visible: Browser.kwebAvailable(); Kirigami.FormData.label: "Certificates:"; text: "Refuse certificates that were withdrawn"; key: "privacy.revokedCertificates" }
@@ -1991,7 +2047,7 @@ ManagerWindow {
                         currentIndex: w.get("privacy.proxyType") === "http" ? 1 : 0
                         onActivated: i => w.set("privacy.proxyType", model[i].k)
                     }
-                    QQC2.TextField { placeholderText: "host"; text: w.get("privacy.proxyHost"); Layout.preferredWidth: Kirigami.Units.gridUnit * 11; onEditingFinished: w.set("privacy.proxyHost", text.trim()) }
+                    SettingField { placeholderText: "host"; key: "privacy.proxyHost"; Layout.preferredWidth: Kirigami.Units.gridUnit * 11 }
                     QQC2.SpinBox { from: 1; to: 65535; editable: true; value: w.get("privacy.proxyPort"); textFromValue: v => String(v); valueFromText: t => parseInt(t) || 1; onValueModified: w.set("privacy.proxyPort", value) }
                 }
                 Hint { text: "Proxy changes apply after restarting Kite. With SOCKS5 (e.g. Tor on port 9050), host names are looked up through the proxy too." }
@@ -2019,7 +2075,11 @@ ManagerWindow {
                             containerEditor.save(JSON.parse(json))
                         }
                     }
-                    function save(l) { list = l; w.set("privacy.containerList", l) }
+                    function save(l) {
+                        list = l
+                        w.set("privacy.containerList", l)
+                        for (const c of l) w.unstage("remove container " + c.id)
+                    }
                     Repeater {
                         model: containerEditor.list
                         delegate: RowLayout {
@@ -2051,7 +2111,7 @@ ManagerWindow {
                                 icon.name: "edit-clear-history"
                                 text: "Clear this container's cookies, site data and cache"
                                 display: QQC2.AbstractButton.IconOnly
-                                onClicked: { Browser.clearContainerData(modelData.id); w.app.toast("Cleared what " + modelData.name + " kept", "edit-clear-history") }
+                                onClicked: { Browser.clearContainerData(modelData.id); w.notice("Cleared what " + modelData.name + " kept") }
                                 QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             }
                             KiteToolButton {
@@ -2059,8 +2119,10 @@ ManagerWindow {
                                 text: "Remove container"
                                 display: QQC2.AbstractButton.IconOnly
                                 onClicked: {
-                                    Browser.containerRemoved(modelData.id)
-                                    containerEditor.save(containerEditor.list.filter((_, i) => i !== index))
+                                    // (What it kept goes with Apply, as the container does.)
+                                    const id = modelData.id
+                                    w.stage("remove container " + id, true, () => Browser.containerRemoved(id))
+                                    containerEditor.save(containerEditor.list.filter(c => c.id !== id))
                                 }
                                 QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             }
@@ -2086,11 +2148,16 @@ ManagerWindow {
                 readonly property var last: JSON.parse(Browser.setting("privacy.clearRecent")) || {}
                 readonly property var ranges: ["hour", "today", "week", "all"]
                 QQC2.ComboBox { id: since; Kirigami.FormData.label: "Time range:"; model: ["Last hour", "Today", "Last 7 days", "Everything"]; currentIndex: Math.max(0, clearForm.ranges.indexOf(clearForm.last.range)) }
-                QQC2.CheckBox { id: cHistory; Kirigami.FormData.label: "Clear:"; text: "Browsing history"; checked: !!clearForm.last.history }
+                // (A child's profile may have to keep what tells where it went.)
+                readonly property bool mayForget: JSON.parse(Browser.parental()).allows.clearHistory
+                QQC2.CheckBox { id: cHistory; Kirigami.FormData.label: "Clear:"; text: "Browsing history"; enabled: clearForm.mayForget; checked: enabled && !!clearForm.last.history }
                 QQC2.CheckBox { id: cCookies; text: "Cookies and site data"; checked: !!clearForm.last.cookies }
                 QQC2.CheckBox { id: cCache; text: "Cache"; checked: !!clearForm.last.cache }
-                QQC2.CheckBox { id: cDownloads; text: "Download history"; checked: !!clearForm.last.downloads }
-                QQC2.CheckBox { id: cClosed; text: "Recently closed tabs and windows"; checked: !!clearForm.last.closedTabs }
+                QQC2.CheckBox { id: cDownloads; text: "Download history"; enabled: clearForm.mayForget; checked: enabled && !!clearForm.last.downloads }
+                QQC2.CheckBox { id: cClosed; text: "Recently closed tabs and windows"; enabled: clearForm.mayForget; checked: enabled && !!clearForm.last.closedTabs }
+                Hint { visible: !clearForm.mayForget; text: "This profile keeps its history (parental controls)." }
+                // (Its place is kept: what is below would jump under the pointer.)
+                Hint { opacity: since.currentIndex !== 3 && (cCookies.checked || cCache.checked) ? 0.7 : 0; text: "Cookies, site data and the cache are always cleared whole: the time range is for the rest." }
                 QQC2.Button {
                     id: clearNow
                     text: "Clear Now"; icon.name: "edit-clear-history"
@@ -2100,7 +2167,7 @@ ManagerWindow {
                         const what = {history: cHistory.checked, cookies: cCookies.checked, cache: cCache.checked, downloads: cDownloads.checked, closedTabs: cClosed.checked}
                         Browser.clearPrivateData(JSON.stringify(Object.assign({since: s}, what)))
                         w.setNow("privacy.clearRecent", Object.assign({range: clearForm.ranges[since.currentIndex]}, what))
-                        w.app.toast("Browsing data cleared", "edit-clear-history")
+                        w.notice("Browsing data cleared")
                     }
                 }
             }
@@ -2115,6 +2182,8 @@ ManagerWindow {
             property var exceptions: []
             property var revealed: ({})
             property string message: ""
+            // (It stands under all the logins, where it may not be seen.)
+            onMessageChanged: if (message !== "") w.notice(message)
             property bool switching: false
             function switchTo(target) {
                 if (target === Passwords.backend) return
@@ -2217,13 +2286,14 @@ ManagerWindow {
                 delegate: ListRow {
                     required property var modelData
                     RowLayout {
-                        QQC2.Label { text: modelData.host; Layout.preferredWidth: Kirigami.Units.gridUnit * 11; elide: Text.ElideMiddle; font.bold: true }
-                        QQC2.Label { text: modelData.username || "(no username)"; Layout.preferredWidth: Kirigami.Units.gridUnit * 9; elide: Text.ElideRight }
-                        QQC2.Label { text: pw.revealed[modelData.id] ? modelData.password : "••••••••"; Layout.fillWidth: true; elide: Text.ElideRight; font.family: "monospace" }
+                        // (A page has a say in these: never markup.)
+                        QQC2.Label { text: modelData.host; textFormat: Text.PlainText; Layout.preferredWidth: Kirigami.Units.gridUnit * 11; elide: Text.ElideMiddle; font.bold: true }
+                        QQC2.Label { text: modelData.username || "(no username)"; textFormat: Text.PlainText; Layout.preferredWidth: Kirigami.Units.gridUnit * 9; elide: Text.ElideRight }
+                        QQC2.Label { text: pw.revealed[modelData.id] ? modelData.password : "••••••••"; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; font.family: "monospace" }
                         RowButton { icon.name: pw.revealed[modelData.id] ? "password-show-off" : "password-show-on"; text: pw.revealed[modelData.id] ? "Hide password" : "Show password"; onClicked: { const r = Object.assign({}, pw.revealed); r[modelData.id] = !r[modelData.id]; pw.revealed = r } }
-                        RowButton { icon.name: "edit-copy"; text: "Copy password"; onClicked: { clip.text = modelData.password; clip.selectAll(); clip.copy(); clip.text = ""; w.app.toast("Password copied", "edit-copy") } }
+                        RowButton { icon.name: "edit-copy"; text: "Copy password"; onClicked: { clip.text = modelData.password; clip.selectAll(); clip.copy(); clip.text = ""; w.notice("Password copied") } }
                         RowButton { icon.name: "document-edit"; text: "Edit login"; onClicked: { editDlg.entry = modelData; editDlg.open() } }
-                        RowButton { icon.name: "edit-delete"; text: "Remove login"; onClicked: Passwords.remove(modelData.id) }
+                        RowButton { icon.name: "edit-delete"; text: "Remove login"; onClicked: pw.message = Passwords.remove(modelData.id) }
                     }
                 }
               }
@@ -2241,7 +2311,7 @@ ManagerWindow {
                 delegate: ListRow {
                     required property string modelData
                     RowLayout {
-                        QQC2.Label { text: modelData; Layout.fillWidth: true; elide: Text.ElideMiddle }
+                        QQC2.Label { text: modelData; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideMiddle }
                         RowButton { icon.name: "edit-delete"; text: "Remove exception (logins can be saved there again)"; onClicked: Passwords.removeException(modelData) }
                     }
                 }
@@ -2251,7 +2321,7 @@ ManagerWindow {
             QQC2.Label { visible: pw.message !== ""; text: pw.message }
 
             FileDialog { id: importDlg; title: "Import Passwords"; nameFilters: ["Passwords (*.csv *.xml)", "CSV from Firefox, Chrome, Bitwarden (*.csv)", "Falkon export (*.xml)"]; onAccepted: pw.message = Passwords.importFile(selectedFile.toString()) }
-            FileDialog { id: exportDlg; title: "Export Passwords"; fileMode: FileDialog.SaveFile; nameFilters: ["CSV for Firefox/Chrome (*.csv)", "Falkon XML (*.xml)"]; currentFile: "file://" + w.get("downloads.directory") + "/kite-passwords.csv"; onAccepted: pw.message = Passwords.exportFile(selectedFile.toString()) }
+            FileDialog { id: exportDlg; title: "Export Passwords"; fileMode: FileDialog.SaveFile; nameFilters: ["CSV for Firefox/Chrome (*.csv)", "Falkon XML (*.xml)"]; currentFile: w.app.fileUrl(w.get("downloads.directory") + "/kite-passwords.csv"); onAccepted: pw.message = Passwords.exportFile(selectedFile.toString()) }
             Kirigami.PromptDialog {
                 id: exportWarn
                 title: "Export Passwords?"
@@ -2271,7 +2341,7 @@ ManagerWindow {
                 title: "Remove All Saved Logins?"
                 subtitle: "This cannot be undone."
                 standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
-                onAccepted: Passwords.removeAll()
+                onAccepted: pw.message = Passwords.removeAll()
             }
             Kirigami.Dialog {
                 id: editDlg
@@ -2279,7 +2349,9 @@ ManagerWindow {
                 title: entry ? "Edit Login" : "Add Login"
                 standardButtons: Kirigami.Dialog.Save | Kirigami.Dialog.Cancel
                 padding: Kirigami.Units.largeSpacing
-                onOpened: { eHost.text = entry ? entry.host : ""; eUser.text = entry ? entry.username : ""; ePass.text = entry ? entry.password : ""; eHost.forceActiveFocus() }
+                // (Open once more, as it was, when it couldn't be saved.)
+                property bool again: false
+                onOpened: { if (again) { again = false; return } eHost.text = entry ? entry.host : ""; eUser.text = entry ? entry.username : ""; ePass.text = entry ? entry.password : ""; eHost.forceActiveFocus() }
                 Kirigami.FormLayout {
                     QQC2.TextField { id: eHost; Kirigami.FormData.label: "Site:"; placeholderText: "example.com"; Layout.preferredWidth: Kirigami.Units.gridUnit * 18 }
                     QQC2.TextField { id: eUser; Kirigami.FormData.label: "Username:" }
@@ -2295,7 +2367,9 @@ ManagerWindow {
                 }
                 onAccepted: {
                     const d = {host: eHost.text, username: eUser.text, password: ePass.text}
-                    pw.message = editDlg.entry ? Passwords.update(JSON.stringify(Object.assign({id: editDlg.entry.id}, d))) : Passwords.add(JSON.stringify(d))
+                    const error = editDlg.entry ? Passwords.update(JSON.stringify(Object.assign({id: editDlg.entry.id}, d))) : Passwords.add(JSON.stringify(d))
+                    pw.message = ""
+                    if (error) { pw.message = error; again = true; Qt.callLater(open) }
                 }
             }
             Kirigami.Dialog {
@@ -2304,7 +2378,9 @@ ManagerWindow {
                 title: mode === "set" ? "Set Master Password" : mode === "change" ? "Change Master Password" : "Remove Master Password"
                 standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
                 padding: Kirigami.Units.largeSpacing
-                onOpened: { mCur.text = ""; mNew.text = ""; mNew2.text = ""; mErr.text = "" }
+                // (Open once more with what was wrong.)
+                property bool again: false
+                onOpened: { if (again) { again = false; return } mCur.text = ""; mNew.text = ""; mNew2.text = ""; mErr.text = "" }
                 onRejected: storage.currentIndex = storage.model.findIndex(m => m.k === Passwords.backend)
                 ColumnLayout {
                     QQC2.Label {
@@ -2324,7 +2400,7 @@ ManagerWindow {
                     if (mode !== "remove" && mNew.text !== mNew2.text) err = "The new passwords do not match"
                     else if (mode !== "remove" && mNew.text.length < 6) err = "Use at least 6 characters"
                     else err = mode === "remove" ? Passwords.removeMasterPassword(mCur.text) : Passwords.setMasterPassword(mCur.text, mNew.text)
-                    if (err !== "") { mErr.text = err; Qt.callLater(open) }
+                    if (err !== "") { mErr.text = err; again = true; Qt.callLater(open) }
                     else { pw.message = mode === "remove" ? "Master password removed" : "Master password set"; pw.reload() }
                     storage.currentIndex = storage.model.findIndex(m => m.k === Passwords.backend)
                 }
@@ -2383,8 +2459,8 @@ ManagerWindow {
                     RowLayout {
                         QQC2.CheckBox { Accessible.name: modelData.title; checked: modelData.enabled; onToggled: { const s = ab.subs.slice(); s[index] = Object.assign({}, s[index], {enabled: checked}); ab.setSubs(s) } }
                         ColumnLayout { spacing: 0; Layout.fillWidth: true
-                            QQC2.Label { text: modelData.title; Layout.fillWidth: true; elide: Text.ElideRight }
-                            QQC2.Label { text: modelData.url; font: Kirigami.Theme.smallFont; opacity: 0.7; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                            QQC2.Label { text: modelData.title; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight }
+                            QQC2.Label { text: modelData.url; textFormat: Text.PlainText; font: Kirigami.Theme.smallFont; opacity: 0.7; elide: Text.ElideMiddle; Layout.fillWidth: true }
                         }
                         RowButton {
                             icon.name: "edit-delete"
@@ -2408,8 +2484,15 @@ ManagerWindow {
                     // (Not bound: setting it again while typing would move the cursor.)
                     Component.onCompleted: text = w.get("adblock.customRules")
                     onTextChanged: if (text !== w.get("adblock.customRules")) w.set("adblock.customRules", text)
-                    // (A rule added from a page's Block Element while this is open.)
-                    Connections { target: w.app; function onCustomFiltersChanged() { rules.text = w.get("adblock.customRules") } }
+                    // A rule added from a page's Block Element while this is open: also to what is
+                    // typed here and not applied.
+                    Connections {
+                        target: w.app
+                        function onCustomFiltersChanged(added) {
+                            if (rules.text.includes(added)) return
+                            rules.text += (rules.text === "" || rules.text.endsWith("\n") ? "" : "\n") + added
+                        }
+                    }
                 }
             }
             Hint { Layout.maximumWidth: -1; text: "Adblock Plus syntax, one rule per line. The filters are rebuilt when you apply." }
@@ -2426,7 +2509,7 @@ ManagerWindow {
             Form {
                 RowLayout {
                     Kirigami.FormData.label: "Save files to:"
-                    QQC2.TextField { id: dir; text: w.get("downloads.directory"); Layout.preferredWidth: Kirigami.Units.gridUnit * 18; onEditingFinished: w.set("downloads.directory", text) }
+                    SettingField { key: "downloads.directory"; Layout.preferredWidth: Kirigami.Units.gridUnit * 18 }
                     QQC2.Button {
                         icon.name: "document-open-folder"
                         text: "Choose Folder…"
@@ -2434,7 +2517,7 @@ ManagerWindow {
                         onClicked: folderDialog.open()
                         QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
-                    FolderDialog { id: folderDialog; onAccepted: { dir.text = selectedFolder.toString().replace("file://", ""); w.set("downloads.directory", dir.text) } }
+                    FolderDialog { id: folderDialog; onAccepted: w.set("downloads.directory", Browser.localPath(selectedFolder)) }
                 }
                 Check { text: "Always ask where to save files"; key: "downloads.askWhereToSave" }
                 Check { Kirigami.FormData.label: "Lost connection:"; text: "Try a download that breaks off again automatically"; key: "downloads.autoRetry" }
@@ -2467,12 +2550,10 @@ ManagerWindow {
                 RowLayout {
                     Kirigami.FormData.label: "Program:"
                     enabled: externalOn.checked
-                    QQC2.TextField {
-                        id: externalProgram
+                    SettingField {
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 18
                         placeholderText: "e.g. kget, uget-gtk or /path/to/program"
-                        text: w.get("downloads.externalProgram")
-                        onEditingFinished: w.set("downloads.externalProgram", text.trim())
+                        key: "downloads.externalProgram"
                     }
                     QQC2.Button {
                         icon.name: "document-open"
@@ -2485,19 +2566,15 @@ ManagerWindow {
                         id: programDialog
                         title: "Choose a Download Manager"
                         currentFolder: "file:///usr/bin"
-                        onAccepted: {
-                            externalProgram.text = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
-                            w.set("downloads.externalProgram", externalProgram.text)
-                        }
+                        onAccepted: w.set("downloads.externalProgram", Browser.localPath(selectedFile))
                     }
                 }
-                QQC2.TextField {
+                SettingField {
                     Kirigami.FormData.label: "Arguments:"
                     enabled: externalOn.checked
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 18
                     font.family: "monospace"
-                    text: w.get("downloads.externalArguments")
-                    onEditingFinished: w.set("downloads.externalArguments", text)
+                    key: "downloads.externalArguments"
                 }
                 Hint { text: "%d is replaced with the file's address and %f with its name; without %d, the address goes last. Quotes group words, as in a terminal." }
                 Hint { text: "The program gets only the address, not your sign-in to the site, so downloads that need you to be signed in may fail there. Private windows, saved pages and files made by a page still download in Kite." }
@@ -2540,7 +2617,17 @@ ManagerWindow {
     readonly property bool askingAboutUnsaved: unsavedDialog.visible
     function hasUnsaved() {
         const current = pageStack.currentItem
-        return !!current && !!current.unsaved
+        // (Also with a submenu in front that has none of its own.)
+        return changed || !!current && !!current.unsaved
+    }
+    // What isn't applied yet is, or is dropped: a submenu's own changes, and those of the
+    // settings under it.
+    function settleUnsaved(apply) {
+        const current = pageStack.currentItem
+        for (const has of [current && current !== sp && current.unsaved ? current : null, changed ? w : null].filter(h => !!h)) {
+            if (apply) has.applyChanges()
+            else has.discardChanges()
+        }
     }
     function leavePage(then) {
         if (!hasUnsaved()) { then(); return }
@@ -2560,8 +2647,8 @@ ManagerWindow {
         property string answer
         title: "Apply Changes?"
         // (The page being left: the window shows the next one already.)
-        readonly property string leaving: w.pageStack.currentItem === sp ? (w.pages.find(p => p.key === w.settledPage) || {}).title || ""
-            : w.pageStack.currentItem ? w.pageStack.currentItem.title : ""
+        readonly property string leaving: w.pageStack.currentItem && w.pageStack.currentItem !== sp && w.pageStack.currentItem.unsaved ? w.pageStack.currentItem.title
+            : (w.pages.find(p => p.key === w.settledPage) || {}).title || ""
         subtitle: "The settings of " + (leaving || "this site") + " have changed. Apply them or discard them?"
         standardButtons: Kirigami.Dialog.NoButton
         customFooterActions: [
@@ -2577,9 +2664,7 @@ ManagerWindow {
                 w.page = w.settledPage
                 return
             }
-            const current = w.pageStack.currentItem
-            if (answer === "apply") current.applyChanges()
-            else current.discardChanges()
+            w.settleUnsaved(answer === "apply")
             for (const then of waiting) then()
         }
     }
@@ -2672,7 +2757,7 @@ ManagerWindow {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 0
-                                QQC2.Label { text: modelData.host; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
+                                QQC2.Label { text: modelData.host; textFormat: Text.PlainText; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
                                 QQC2.Label { text: ss.summary(modelData.settings); opacity: 0.7; font: Kirigami.Theme.smallFont; Layout.fillWidth: true; elide: Text.ElideRight }
                             }
                             KiteToolButton {
@@ -2772,7 +2857,6 @@ ManagerWindow {
 
                 SectionHeader { text: "Appearance" }
                 Form {
-                    id: siteForm
                     RowLayout {
                         Kirigami.FormData.label: "Zoom:"
                         QQC2.CheckBox { id: zoomCustom; text: "Own zoom level" }
@@ -2879,8 +2963,8 @@ ManagerWindow {
                         required property var modelData
                         // On or off as shown; what's applied is pluginEnabled(), asked anew each
                         // time: it changes with every Apply while the page stays open.
-                        property bool on: w.app.pluginEnabled(modelData)
                         readonly property string change: "plugin:" + modelData.id
+                        readonly property bool on: w.staged(change, w.app.pluginEnabled(modelData))
                         RowLayout {
                             spacing: Kirigami.Units.largeSpacing
                             // (The size they had: themes draw some icons differently when larger.)
@@ -2904,9 +2988,8 @@ ManagerWindow {
                                 enabled: !w.app.pluginsDisabled && extPage.mayPlugins
                                 checked: entry.on
                                 onToggled: {
-                                    entry.on = checked
                                     if (checked === w.app.pluginEnabled(entry.modelData)) w.unstage(entry.change)
-                                    else { const plugin = entry.modelData, on = checked; w.stage(entry.change, () => w.app.setPluginEnabled(plugin, on)) }
+                                    else { const plugin = entry.modelData, on = checked; w.stage(entry.change, on, () => w.app.setPluginEnabled(plugin, on)) }
                                 }
                             }
                             RowButton {
@@ -2995,6 +3078,8 @@ ManagerWindow {
                     text: "Remove"
                     icon.name: "edit-delete"
                     onTriggered: {
+                        // (Installed again it is off: not turned on by a change that still waited.)
+                        w.unstage("plugin:" + removePluginPrompt.plugin.id)
                         const error = w.app.removePlugin(removePluginPrompt.plugin)
                         removePluginPrompt.close()
                         if (error) pluginError.show(error)

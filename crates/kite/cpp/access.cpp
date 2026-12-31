@@ -11,6 +11,7 @@
 // …/<element>/link (what is at one path is one object to who asks, of one kind). What they answer is made in Rust
 // (crates/kweb-access); here it is only put into messages.
 #include "access.h"
+#include "kitebuf.h"
 #include "kwebview.h"
 
 #include <QAccessible>
@@ -30,8 +31,6 @@
 using namespace Qt::StringLiterals;
 
 extern "C" {
-struct KiteBuf { unsigned char *ptr; size_t len; size_t cap; };
-void kite_buf_free(KiteBuf b);
 void kweb_access_start(void (*news)());
 void kweb_access_want(int wanted);
 void kweb_access_active(quint64 view, int active);
@@ -88,13 +87,6 @@ const auto PROPERTIES = "org.freedesktop.DBus.Properties"_L1;
 const auto INTERFACE = "org.a11y.atspi.Accessible"_L1;
 
 QHash<quint64, KwebView *> g_views;
-
-QByteArray taken(KiteBuf buf)
-{
-    const QByteArray bytes(reinterpret_cast<const char *>(buf.ptr), qsizetype(buf.len));
-    kite_buf_free(buf);
-    return bytes;
-}
 
 // The path Qt has for a view.
 QString pathOf(KwebView *view)
@@ -312,7 +304,6 @@ class Bus : public QDBusVirtualObject
 public:
     Bus(const QDBusConnection &bus, QDBusVirtualObject *qts) : m_bus(bus), m_qts(qts) { }
 
-    const QDBusConnection &bus() const { return m_bus; }
 
     QString introspect(const QString &path) const override { return m_qts ? m_qts->introspect(path) : QString(); }
 
@@ -337,7 +328,7 @@ public:
 
     void sendEvents()
     {
-        Unpacker in(taken(kweb_access_events()), m_bus.baseService());
+        Unpacker in(takeBuf(kweb_access_events()), m_bus.baseService());
         while (!in.atEnd()) {
             in.setView(in.number<quint64>());
             const QString path = in.path();
@@ -373,7 +364,7 @@ private:
         if (!isCount && !isChild && !isAll) return false;
         // (Something looks into it: only now is anything made of pages.)
         want();
-        Unpacker in(taken(kweb_access_top(view->number())), m_bus.baseService(), view->number());
+        Unpacker in(takeBuf(kweb_access_top(view->number())), m_bus.baseService(), view->number());
         const AxRef top = in.reference();
         const bool isThere = !top.service.isEmpty();
         if (isCount) {
@@ -401,7 +392,7 @@ private:
                                 reinterpret_cast<const unsigned char *>(arguments.constData()), size_t(arguments.size()), place, &answer)) {
             return connection.send(message.createErrorReply(QDBusError::UnknownObject, u"There is no such element, or it has no such thing"_s));
         }
-        Unpacker in(taken(answer), m_bus.baseService(), address.view);
+        Unpacker in(takeBuf(answer), m_bus.baseService(), address.view);
         QVariantList values;
         while (!in.atEnd()) values.append(in.value());
         return connection.send(message.createReply(values));

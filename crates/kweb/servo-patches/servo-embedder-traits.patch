@@ -183,7 +183,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-embedder-traits/lib.rs b/servo-embedder-traits/lib.rs
 --- a/servo-embedder-traits/lib.rs
 +++ b/servo-embedder-traits/lib.rs
-@@ -715,6 +715,30 @@
+@@ -562,6 +562,7 @@
+     ShowNotification(Option<WebViewId>, Notification),
+     /// Let the embedder process a DOM Console API message.
+     /// <https://developer.mozilla.org/en-US/docs/Web/API/Console_API>
++    /// (kweb) Or what a script world says: [`WorldMessage`].
+     ShowConsoleApiMessage(Option<WebViewId>, ConsoleLogLevel, String),
+     /// Request to the embedder to display a user interface control.
+     ShowEmbedderControl(EmbedderControlId, PipelineRect, EmbedderControlRequest),
+@@ -715,6 +716,30 @@
      pub referrer_url: Option<ServoUrl>,
      pub is_for_main_frame: bool,
      pub is_redirect: bool,
@@ -214,7 +222,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  #[derive(Clone, Deserialize, Serialize)]
-@@ -966,6 +990,9 @@
+@@ -966,6 +991,9 @@
  
      /// The [`ExternalScrollId`] of the scroll tree node associated with this hit test item.
      pub external_scroll_id: ExternalScrollId,
@@ -224,7 +232,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  /// For a given pipeline, whether any animations are currently running
-@@ -1167,6 +1194,11 @@
+@@ -1167,6 +1195,11 @@
          ScriptToEmbedderChan(embedder_callback)
      }
  
@@ -236,3 +244,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
      /// Send a message to and wake the Embedder
      pub fn send(&self, msg: EmbedderMsg) -> SendResult {
          self.0.send(msg)
+@@ -1236,3 +1269,55 @@
+     /// from N to 0.
+     fn release(&self, type_: WakeLockType) -> Result<(), Box<dyn std::error::Error>>;
+ }
++
++/// (kweb) What a script world of a page tells the embedder. It arrives as a console message
++/// that begins with a prefix no script is ever shown, and is not taken from a page process
++/// before it is checked that the document is its own (`servo-constellation/gate.rs`).
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct WorldMessage<'a> {
++    pub world: u32,
++    /// Whether the document is the one at the top of its tab.
++    pub top: bool,
++    /// The document: its pipeline, as `Debug` writes it. For an answer to this very one.
++    pub document: &'a str,
++    pub url: &'a str,
++    pub level: &'a str,
++    pub text: &'a str,
++}
++
++static WORLD_MESSAGE_PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++
++/// (kweb) The prefix, made anew for each run: `make` is asked for it once.
++pub fn world_message_prefix(make: impl FnOnce() -> String) -> &'static str {
++    WORLD_MESSAGE_PREFIX.get_or_init(make)
++}
++
++impl<'a> WorldMessage<'a> {
++    /// (No address has this in it, and what follows the last may be anything.)
++    const BETWEEN: char = '\u{1f}';
++
++    pub fn written(&self, prefix: &str) -> String {
++        let WorldMessage { world, top, document, url, level, text } = self;
++        let (between, top) = (Self::BETWEEN, u8::from(*top));
++        let level = level.replace(between, " ");
++        format!("{prefix}{world}{between}{top}{between}{document}{between}{url}{between}{level}{between}{text}")
++    }
++
++    /// `None`: it is no such message, but the console's. `Some(None)`: one that nobody wrote so.
++    pub fn read(message: &'a str) -> Option<Option<Self>> {
++        let rest = message.strip_prefix(WORLD_MESSAGE_PREFIX.get()?.as_str())?;
++        let mut parts = rest.splitn(6, Self::BETWEEN);
++        let mut next = || parts.next();
++        let read = (|| {
++            Some(WorldMessage {
++                world: next()?.parse().ok()?,
++                top: next()? == "1",
++                document: next()?,
++                url: next()?,
++                level: next()?,
++                text: next()?,
++            })
++        })();
++        Some(read)
++    }
++}

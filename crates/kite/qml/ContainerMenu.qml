@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls as QQC2
-import org.kde.kirigami as Kirigami
 
 // A submenu listing the containers ("privacy.containers"), e.g. "New
 // Container Tab". It puts itself into `parentMenu` after the item `after`

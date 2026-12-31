@@ -152,6 +152,7 @@ ColumnLayout {
         QQC2.Label {
             Layout.preferredWidth: Kirigami.Units.gridUnit * 5
             elide: Text.ElideRight
+            textFormat: Text.PlainText
             text: row.label
         }
         QQC2.Slider {
@@ -343,6 +344,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                     font.bold: true
+                    textFormat: Text.PlainText
                     text: card.modelData.name || card.modelData.family
                 }
                 QQC2.Label {
@@ -356,6 +358,7 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 font: Kirigami.Theme.smallFont
                 opacity: 0.8
+                textFormat: Text.PlainText
                 text: {
                     const d = card.modelData, parts = []
                     if (d.family && d.family !== d.name) parts.push("“" + d.family + "”")
@@ -371,6 +374,7 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 font: Kirigami.Theme.smallFont
                 opacity: 0.8
+                textFormat: Text.PlainText
                 text: "Variable: " + card.modelData.axes.map(a => {
                     const v = fonts.variationOf(card.modelData, a.tag, a.default)
                     return a.tag + " " + fonts.short(a.min) + "–" + fonts.short(a.max) + " (" + fonts.short(v) + ")"

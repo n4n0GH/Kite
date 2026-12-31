@@ -37,9 +37,26 @@ struct Download {
     path: PathBuf,
     /// The place named for it, once it is.
     named: Option<PathBuf>,
+    /// Where it is being copied to: that place is on another file system.
+    moving: Option<PathBuf>,
     received: u64,
     total: Option<u64>,
     state: State,
+}
+
+impl Download {
+    /// Nobody is to have its file: it has no place, or has not all come.
+    fn is_no_file(&self) -> bool {
+        self.named.is_none() || self.moving.is_some() || self.state != State::Complete
+    }
+
+    fn remove_files(&mut self) {
+        self.file = None;
+        let _ = std::fs::remove_file(&self.path);
+        if let Some(copy) = self.moving.take() {
+            let _ = std::fs::remove_file(copy);
+        }
+    }
 }
 
 static DOWNLOADS: Mutex<Option<HashMap<u64, Download>>> = Mutex::new(None);
@@ -127,8 +144,18 @@ pub(crate) fn sink(event: script::downloads::DownloadEvent<'_>) {
             let file = File::create(&path).ok();
             let failed = file.is_none();
             with(|downloads| {
-                downloads
-                    .insert(id, Download { file, path, named: None, received: 0, total, state: if failed { State::FailedToWrite } else { State::InProgress } })
+                downloads.insert(
+                    id,
+                    Download {
+                        file,
+                        path,
+                        named: None,
+                        moving: None,
+                        received: 0,
+                        total,
+                        state: if failed { State::FailedToWrite } else { State::InProgress },
+                    },
+                )
             });
             match view(webview_id) {
                 Some(shared) => shared.push(Event::Download { id, url, file_name, mime, total }),
@@ -159,6 +186,8 @@ pub(crate) fn sink(event: script::downloads::DownloadEvent<'_>) {
                     State::Complete
                 };
                 match (&download.named, download.state) {
+                    // (It takes it once it is there: `move_over`.)
+                    (Some(_), _) if download.moving.is_some() => {}
                     // It has all come: the file takes the name asked for.
                     (Some(named), State::Complete) => {
                         if std::fs::rename(&download.path, named).is_ok() {
@@ -208,21 +237,87 @@ pub fn accept(id: u64, path: &Path) -> bool {
         // While it comes the file is there as a part (see the top); one that has all come
         // already takes the name itself.
         let to = if download.state == State::Complete { path.to_owned() } else { part_of(path) };
-        // (The file goes on being written where it is now, under its new name; across file
-        // systems it is copied, and opened there to be written on.)
-        if std::fs::rename(&download.path, &to).is_err() {
-            if std::fs::copy(&download.path, &to).is_err() {
+        // (The file goes on being written where it is now, under its new name.)
+        if std::fs::rename(&download.path, &to).is_ok() {
+            download.path = to;
+        } else {
+            // On another file system: copied there, which may take its time.
+            let to = part_of(path);
+            let (Ok(from), Ok(copy)) = (File::open(&download.path), File::create(&to)) else {
+                return false;
+            };
+            if std::thread::Builder::new().name("kweb-download".into()).spawn(move || move_over(id, from, copy)).is_err() {
+                let _ = std::fs::remove_file(&to);
                 return false;
             }
-            let _ = std::fs::remove_file(&download.path);
-            if download.file.is_some() {
-                download.file = std::fs::OpenOptions::new().append(true).open(&to).ok();
-            }
+            download.moving = Some(to);
         }
-        download.path = to;
         download.named = Some(path.to_owned());
         true
     })
+}
+
+/// Copies what has come of a download to where it is to be ([`Download::moving`]), while more
+/// of it comes; then it is written on there, or takes its name if it has all come.
+fn move_over(id: u64, mut from: File, mut copy: File) {
+    // (The last of it with nothing else going on.)
+    const LAST: u64 = 4 * 1024 * 1024;
+    let mut copied = 0;
+    loop {
+        let more = std::io::copy(&mut from, &mut copy);
+        let done = with(|downloads| {
+            // (Called off meanwhile: its files are gone.)
+            let Some(download) = downloads.get_mut(&id) else { return true };
+            let Some(to) = download.moving.clone() else { return true };
+            let moved = more.and_then(|more| {
+                copied += more;
+                let there = from.metadata()?.len();
+                if there < copied {
+                    // It comes from its start again.
+                    copied = 0;
+                    from.rewind()?;
+                    copy.set_len(0)?;
+                    copy.rewind()?;
+                }
+                if there.saturating_sub(copied) > LAST {
+                    return Ok(false);
+                }
+                copied += std::io::copy(&mut from, &mut copy)?;
+                Ok(true)
+            });
+            match moved {
+                Ok(false) => return false,
+                Ok(true) => {
+                    let _ = std::fs::remove_file(&download.path);
+                    download.path = to;
+                    download.moving = None;
+                    if download.file.is_some() {
+                        download.file = std::fs::OpenOptions::new().append(true).open(&download.path).ok();
+                    }
+                    let named = download.named.clone().unwrap_or_default();
+                    if download.state == State::Complete {
+                        if std::fs::rename(&download.path, &named).is_ok() {
+                            download.path = named;
+                        } else {
+                            download.state = State::FailedToWrite;
+                        }
+                    }
+                }
+                Err(error) => {
+                    log::warn!("kweb: a download cannot be copied to where it is to be: {error}");
+                    if download.state == State::InProgress {
+                        script::downloads::cancel_download(id);
+                    }
+                    download.state = State::FailedToWrite;
+                    download.remove_files();
+                }
+            }
+            true
+        });
+        if done {
+            return;
+        }
+    }
 }
 
 /// The browser asks for a download that failed to be fetched again: the rest of it, after
@@ -255,42 +350,115 @@ pub fn retry(id: u64) -> bool {
     })
 }
 
-/// The browser calls a download off: no more is fetched, and its file goes.
+/// The browser calls a download off: no more is fetched, and its file goes, unless all
+/// of it is there already and in its place.
 pub fn cancel(id: u64) {
     script::downloads::cancel_download(id);
     with(|downloads| {
-        if let Some(download) = downloads.get_mut(&id).filter(|download| download.state != State::Complete) {
+        if let Some(download) = downloads.get_mut(&id).filter(|download| download.is_no_file()) {
             download.state = State::Cancelled;
-            download.file = None;
-            let _ = std::fs::remove_file(&download.path);
+            download.remove_files();
         }
     });
 }
 
 /// How far a download is: what has come, its size if known, and its state.
 pub fn state(id: u64) -> Option<(u64, Option<u64>, State)> {
-    with(|downloads| downloads.get(&id).map(|download| (download.received, download.total, download.state)))
+    with(|downloads| {
+        downloads.get(&id).map(|download| {
+            // (It has all come, and is not yet where it is to be.)
+            let state = if download.moving.is_some() && download.state == State::Complete { State::InProgress } else { download.state };
+            (download.received, download.total, state)
+        })
+    })
 }
 
 /// The browser is done with a download: it is forgotten, and what is left of one that
-/// did not all come goes.
+/// did not all come, or that got no place, goes. (One that is whole and in its place stays.)
 pub fn forget(id: u64) {
     script::downloads::forget_download(id);
-    if let Some(download) = with(|downloads| downloads.remove(&id)).filter(|download| download.state != State::Complete) {
-        let _ = std::fs::remove_file(&download.path);
+    if let Some(mut download) = with(|downloads| downloads.remove(&id)).filter(|download| download.is_no_file()) {
+        download.remove_files();
     }
 }
 
-/// The engine shuts down: nothing goes on with the downloads that have not all come, and
-/// their files go (a part is of no use to the next run).
+/// The engine shuts down: nothing goes on with the downloads that have not all come, or got no
+/// place, and their files go (a part is of no use to the next run).
 pub(crate) fn shut_down() {
     with(|downloads| {
-        for download in downloads.values_mut().filter(|download| download.state != State::Complete) {
-            download.file = None;
-            if download.state == State::InProgress {
+        for download in downloads.values_mut().filter(|download| download.is_no_file()) {
+            if matches!(download.state, State::InProgress | State::Complete) {
                 download.state = State::Failed;
             }
-            let _ = std::fs::remove_file(&download.path);
+            download.remove_files();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn begun(id: u64, folder: &Path, has: &[u8], state: State) -> PathBuf {
+        let path = folder.join(format!("{id}.part"));
+        let mut file = File::create(&path).unwrap();
+        file.write_all(has).unwrap();
+        let file = (state == State::InProgress).then_some(file);
+        let download = Download { file, path: path.clone(), named: None, moving: None, received: has.len() as u64, total: None, state };
+        with(|downloads| downloads.insert(id, download));
+        path
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("kweb-downloads-test-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// What has all come before anyone said where to is nobody's file if it is declined.
+    #[test]
+    fn declined_leaves_nothing() {
+        let folder = folder("declined");
+        let path = begun(9_000_001, &folder, b"all of it", State::Complete);
+        forget(9_000_001);
+        assert!(!path.exists());
+        let path = begun(9_000_002, &folder, b"all of it", State::Complete);
+        assert!(accept(9_000_002, &folder.join("saved")));
+        forget(9_000_002);
+        assert!(!path.exists() && folder.join("saved").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// As over to another file system, with more of it coming meanwhile.
+    #[test]
+    fn copied_while_it_comes() {
+        let folder = folder("copied");
+        let more = |id: u64, bytes: &[u8]| {
+            with(|downloads| downloads.get_mut(&id).unwrap().file.as_mut().unwrap().write_all(bytes).unwrap());
+        };
+        let over = |id: u64, to: &Path| {
+            let path = with(|downloads| {
+                let download = downloads.get_mut(&id).unwrap();
+                download.named = Some(to.to_owned());
+                download.moving = Some(part_of(to));
+                download.path.clone()
+            });
+            let (from, copy) = (File::open(&path).unwrap(), File::create(part_of(to)).unwrap());
+            move_over(id, from, copy);
+            assert!(!path.exists());
+        };
+        let id = 9_000_003;
+        begun(id, &folder, b"one ", State::InProgress);
+        over(id, &folder.join("saved"));
+        more(id, b"two");
+        assert_eq!(std::fs::read(folder.join("saved.part")).unwrap(), b"one two");
+        assert_eq!(state(id).unwrap().2, State::InProgress);
+        let id = 9_000_004;
+        begun(id, &folder, b"all", State::Complete);
+        with(|downloads| downloads.get_mut(&id).unwrap().moving = Some(folder.join("x")));
+        assert_eq!(state(id).unwrap().2, State::InProgress);
+        over(id, &folder.join("whole"));
+        assert_eq!((std::fs::read(folder.join("whole")).unwrap(), state(id).unwrap().2), (b"all".to_vec(), State::Complete));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

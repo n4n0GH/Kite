@@ -31,6 +31,11 @@ pub struct Plugin {
     /// Installed from a file, not shipped with Kite. (Never from its manifest.)
     #[serde(skip_deserializing)]
     pub installed: bool,
+    /// Which installation of it that is (`INSTALLATION`): a profile that had one of this name
+    /// on, which was removed since, hasn't turned this one on. "" for one from before Kite
+    /// kept it.
+    #[serde(skip_deserializing)]
+    pub installation: String,
     /// What the paths of its files are relative to, as an address.
     #[serde(skip_deserializing)]
     pub base_url: String,
@@ -87,6 +92,10 @@ pub struct PageScript {
     /// only shows kweb's pages, and the bot checks reading them, that it was changed.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engines: Option<Vec<String>>,
+    /// One of the plugin's settings: pages get the script only while that is on. (For a script
+    /// in the page's own world, which gets no settings and can't look itself.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setting: Option<String>,
 }
 
 impl Plugin {
@@ -115,7 +124,9 @@ impl Plugin {
         anyhow::ensure!(icon_name(&p.icon), "plugin {}: its icon has to be an icon theme's name", p.id);
         // (Its actions' icons too, shown in the command palette and on toolbar buttons.)
         anyhow::ensure!(p.actions.iter().all(|a| icon_name(&a.icon)), "plugin {}: an action's icon has to be an icon theme's name", p.id);
-        anyhow::ensure!(!p.settings.contains_key("enabled"), "plugin {}: \"enabled\" is not a setting, see defaultEnabled", p.id);
+        for ours in ["enabled", "installation"] {
+            anyhow::ensure!(!p.settings.contains_key(ours), "plugin {}: \"{ours}\" can't be the name of a setting: Kite keeps its own under it", p.id);
+        }
         let folder = format!("plugins/{}/", p.id);
         for file in p.files() {
             anyhow::ensure!(file.starts_with(&folder) && !file.contains(".."), "plugin {}: {file} is outside its folder", p.id);
@@ -126,6 +137,9 @@ impl Plugin {
         anyhow::ensure!(p.actions.is_empty() || p.window.is_some(), "plugin {}: actions need a window item to run them", p.id);
         for script in &p.page_scripts {
             anyhow::ensure!(!script.files.is_empty(), "plugin {}: a page script without files", p.id);
+            if let Some(setting) = &script.setting {
+                anyhow::ensure!(p.settings.contains_key(setting), "plugin {}: a page script goes by {setting}, which is no setting of it", p.id);
+            }
             if let Some(engines) = &script.engines {
                 anyhow::ensure!(
                     !engines.is_empty() && engines.iter().all(|e| e == "qtwebengine" || e == "kweb"),
@@ -162,6 +176,14 @@ pub fn parse_all(manifests: &[&str]) -> anyhow::Result<Vec<Plugin>> {
 
 // ---- plugins installed from a file ----
 
+/// The file in an installed plugin's folder that says which installation it is: a random
+/// name, kept over updates.
+const INSTALLATION: &str = ".installation";
+
+fn installation_of(folder: &Path) -> Option<String> {
+    std::fs::read_to_string(folder.join(INSTALLATION)).ok()
+}
+
 /// Bigger than any plugin should be.
 pub const MAX_PACKAGE: u64 = 64 * 1024 * 1024;
 
@@ -190,7 +212,10 @@ pub fn inspect(bytes: &[u8], builtin: &[String]) -> anyhow::Result<Plugin> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| anyhow::anyhow!("not a plugin file (a .zip)"))?;
     let root = package_root(&zip)?;
     let mut text = String::new();
-    zip.by_name(&format!("{root}plugin.json"))?.read_to_string(&mut text)?;
+    // (No further than any would go: a small file can hold gigabytes of spaces.)
+    const MAX_MANIFEST: u64 = 1024 * 1024;
+    zip.by_name(&format!("{root}plugin.json"))?.take(MAX_MANIFEST + 1).read_to_string(&mut text)?;
+    anyhow::ensure!(text.len() as u64 <= MAX_MANIFEST, "its plugin.json is too large");
     let p = Plugin::parse(&text)?;
     anyhow::ensure!(!builtin.contains(&p.id), "Kite has its own plugin called {}", p.id);
     let names = package_names(&zip)?;
@@ -213,10 +238,14 @@ pub fn install(bytes: &[u8], builtin: &[String], dir: &Path) -> anyhow::Result<P
         crate::webext::xpi::extract(bytes, &staging)?;
         let dest = dir.join(&p.id);
         let old = dir.join(format!(".old-{}", uuid::Uuid::new_v4()));
+        // (An update is the same installation. Whatever the file has under that name is not.)
+        let unpacked = staging.join(root.trim_end_matches('/'));
+        let installation = if dest.exists() { installation_of(&dest).unwrap_or_default() } else { uuid::Uuid::new_v4().to_string() };
+        std::fs::write(unpacked.join(INSTALLATION), installation)?;
         if dest.exists() {
             std::fs::rename(&dest, &old)?;
         }
-        if let Err(e) = std::fs::rename(staging.join(root.trim_end_matches('/')), &dest) {
+        if let Err(e) = std::fs::rename(&unpacked, &dest) {
             if old.exists() {
                 std::fs::rename(&old, &dest)?;
             }
@@ -254,6 +283,7 @@ pub fn list_installed(dir: &Path, builtin: &[String]) -> (Vec<Plugin>, Vec<Strin
                 anyhow::ensure!(folder.join(file.strip_prefix(&prefix).unwrap_or(file)).is_file(), "{file} is missing");
             }
             p.installed = true;
+            p.installation = installation_of(&folder).unwrap_or_default();
             // Never on by itself, whatever it says.
             p.default_enabled = false;
             Ok(p)
@@ -301,6 +331,7 @@ mod tests {
         assert!(with(r#""id": """#).is_err());
         assert!(with(r#""id": "a", "typo": 1"#).is_err());
         assert!(with(r#""id": "a", "settings": {"enabled": true}"#).is_err());
+        assert!(with(r#""id": "a", "settings": {"installation": ""}"#).is_err());
         assert!(with(r#""id": "a", "window": "plugins/b/W.qml""#).is_err());
         assert!(with(r#""id": "a", "window": "plugins/a/../b/W.qml""#).is_err());
         assert!(with(r#""id": "a", "window": "plugins/a/W.qml""#).is_ok());
@@ -323,6 +354,35 @@ mod tests {
         assert!(with(&engines(r#"["kweb", "qtwebengine"]"#)).is_ok());
         assert!(with(&engines(r#"[]"#)).is_err(), "no engine at all");
         assert!(with(&engines(r#"["gecko"]"#)).is_err());
+    }
+
+    #[test]
+    fn an_installation_is_known_by_itself() {
+        use std::io::Write as _;
+        let package = |version: &str| {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let files = zip::write::SimpleFileOptions::default();
+            zip.start_file("plugin.json", files).unwrap();
+            write!(zip, r#"{{"id": "a", "name": "A", "description": "d", "icon": "i", "version": "{version}"}}"#).unwrap();
+            zip.start_file(INSTALLATION, files).unwrap();
+            zip.write_all(b"its own word").unwrap();
+            zip.finish().unwrap().into_inner()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let now = || list_installed(dir.path(), &[]).0.remove(0);
+        install(&package("1"), &[], dir.path()).unwrap();
+        let first = now();
+        assert!(first.installed && first.installation.len() == 36, "{:?}", first.installation);
+        install(&package("2"), &[], dir.path()).unwrap();
+        assert_eq!((now().version.as_deref(), now().installation == first.installation), (Some("2"), true), "an update");
+        remove(dir.path(), "a").unwrap();
+        install(&package("2"), &[], dir.path()).unwrap();
+        assert_ne!(now().installation, first.installation, "another one of its name");
+        // (One from before that was kept.)
+        std::fs::remove_file(dir.path().join("a").join(INSTALLATION)).unwrap();
+        assert_eq!(now().installation, "");
+        install(&package("3"), &[], dir.path()).unwrap();
+        assert_eq!(now().installation, "");
     }
 
     #[test]

@@ -174,7 +174,7 @@ fn look_at(asked: &Asked, url: &str, extensions: Option<Option<i64>>, headers: &
             ListenersSay::Nothing => {}
         }
         let rt = a.runtime();
-        match rt.dnr_check(url, if initiator.is_empty() { &asked.page } else { initiator }, &asked.method, kind, asked.private) {
+        match rt.dnr_check(url, &asked.page, initiator, &asked.method, kind, asked.private) {
             Outcome::Block => return Step::Done(Verdict::Block),
             Outcome::Redirect(to) => {
                 drop(rt);
@@ -188,7 +188,7 @@ fn look_at(asked: &Asked, url: &str, extensions: Option<Option<i64>>, headers: &
             return Step::Send;
         }
     }
-    match a.adblock.check_in_page(url, &asked.source, &asked.page, kind) {
+    match a.adblock.check_in_page(url, &asked.source, &asked.page, kind, asked.private) {
         kite_core::adblock::Verdict::Allow => Step::Send,
         kite_core::adblock::Verdict::Block => Step::Done(Verdict::Block),
         kite_core::adblock::Verdict::Redirect(to) if to.starts_with("http") => Step::To(to),

@@ -12,6 +12,8 @@ use zbus::Connection;
 
 const SERVICE: &str = "org.freedesktop.ScreenSaver";
 const PATH: &str = "/org/freedesktop/ScreenSaver";
+/// (It is asked on the thread that draws the windows.)
+const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct ScreenInhibitor {
@@ -30,7 +32,7 @@ impl ScreenInhibitor {
             }
             let conn = match &self.conn {
                 Some(c) => c,
-                None => self.conn.insert(zbus::block_on(kite_bus::session())?),
+                None => self.conn.insert(zbus::block_on(kite_bus::connect(kite_bus::Bus::Session, |builder| builder.method_timeout(ANSWER_WAIT)))?),
             };
             let reply = zbus::block_on(conn.call_method(Some(SERVICE), PATH, Some(SERVICE), "Inhibit", &("Kite", reason)))?;
             let cookie: u32 = reply.body().deserialize()?;
@@ -41,9 +43,5 @@ impl ScreenInhibitor {
             }
         }
         Ok(())
-    }
-
-    pub fn is_held(&self, holder: i64) -> bool {
-        self.held.contains_key(&holder)
     }
 }

@@ -34,6 +34,10 @@ Item {
         for (let i = jobs.length - 1; i >= 0; --i) if (jobs[i].url === url) return jobs[i]
         return null
     }
+    // The one a window of its kind may know of: what a private window saved is nothing to the
+    // others.
+    function findFor(url, inPrivate) { const j = find(url); return j && j.inPrivate === inPrivate ? j : null }
+    Connections { target: root.app; function onPrivateOver() { root.jobs = root.jobs.filter(j => !j.inPrivate || root.under(j)) } }
     function update(url, changes) { jobs = jobs.map(j => j.url === url ? Object.assign({}, j, changes) : j) }
     function forget(url) { const j = find(url); if (j && !under(j)) _drop(url) }
     // Whether it is still under way.
@@ -127,7 +131,7 @@ Item {
         const url = String(download.url)
         // (One of an earlier run, or from before the plugin was turned off.)
         if (!find(url)) {
-            jobs = jobs.concat([{url: url, title: Ytdl.nameOf(download.downloadFileName), quality: download.how, folder: download.downloadDirectory, inPrivate: false,
+            jobs = jobs.concat([{url: url, title: Ytdl.nameOf(download.downloadFileName), quality: download.how, folder: download.downloadDirectory, inPrivate: app._privateDownloads.includes(download),
                 state: "running", download: null, files: 0, file: "", already: false, error: ""}])
             _open[url] = []
         }

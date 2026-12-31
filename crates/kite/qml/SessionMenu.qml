@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import org.kde.kite
+import "plaintext.js" as PlainText
 
 // The saved sessions: one opens beside what is open already (nothing is lost),
 // and saving the current windows under a name. Replacing what is open is in
@@ -17,7 +18,7 @@ QQC2.Menu {
         model: menu.sessions
         delegate: QQC2.MenuItem {
             required property var modelData
-            text: modelData.name
+            text: PlainText.menuText(modelData.name)
             icon.name: "document-open"
             onTriggered: menu.win.app.openNamedSession(modelData.name, false)
         }

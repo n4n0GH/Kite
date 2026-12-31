@@ -42,8 +42,23 @@ pub(crate) struct Picture {
     scrolled: Vec<(ExternalScrollId, LayoutVector2D)>,
     links: Vec<Link>,
     places: Vec<(usize, (SpatialId, LayoutPoint))>,
+    #[serde(deserialize_with = "frames")]
     frames: Vec<(PipelineId, Picture)>,
     awaited: Vec<(PipelineId, crate::FrameNumber)>,
+}
+
+/// The frames of a picture, no deeper in one another than any page has them: they are read one
+/// within the other, on a stack that has an end.
+fn frames<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<(PipelineId, Picture)>, D::Error> {
+    thread_local!(static WITHIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    let within = WITHIN.get();
+    if within > 8 * crate::draw::MOST_DEPTH {
+        return Err(serde::de::Error::custom("too many frames in one another"));
+    }
+    WITHIN.set(within + 1);
+    let read = Vec::deserialize(from);
+    WITHIN.set(within);
+    read
 }
 
 #[derive(Deserialize, Serialize)]

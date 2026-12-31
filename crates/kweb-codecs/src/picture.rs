@@ -205,8 +205,6 @@ pub struct ColorSpace {
 impl ColorSpace {
     pub const BT709: Self = Self { primaries: Some(Primaries::Bt709), transfer: Some(Transfer::Bt709), matrix: Some(Matrix::Bt709), full_range: Some(false) };
     pub const SRGB: Self = Self { primaries: Some(Primaries::Bt709), transfer: Some(Transfer::Srgb), matrix: Some(Matrix::Rgb), full_range: Some(true) };
-    pub const DISPLAY_P3: Self =
-        Self { primaries: Some(Primaries::Smpte432), transfer: Some(Transfer::Srgb), matrix: Some(Matrix::Rgb), full_range: Some(true) };
 }
 
 /// Where the samples are. Each plane is a run of rows, `strides` apart.

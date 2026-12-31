@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Window
-import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "plaintext.js" as PlainText
 
@@ -16,7 +15,7 @@ QQC2.Menu {
     closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutsideParent
     onAboutToShow: { closedTabs = JSON.parse(Browser.closedTabs()); closedWindows = JSON.parse(Browser.closedWindows()) }
 
-    QQC2.MenuItem { text: "New Tab"; icon.name: "tab-new"; onTriggered: win.openTab(app.newTabUrl(), {background: false}).focusLocationBar() }
+    QQC2.MenuItem { text: "New Tab"; icon.name: "tab-new"; onTriggered: win.newTab() }
     QQC2.MenuItem { text: "New Window"; icon.name: "window-new"; onTriggered: app.newWindow() }
     QQC2.MenuItem { id: newPrivateWindow; text: "New Private Window"; icon.name: "view-private"; enabled: app.parentalSession.allows.privateWindows; onTriggered: app.newWindow({privateMode: true}) }
     // (A property: a Menu declared inside a Menu is always added to it.)
@@ -25,7 +24,7 @@ QQC2.Menu {
         app: menu.app
         parentMenu: menu
         after: newPrivateWindow
-        onChosen: c => menu.win.openTab(menu.app.newTabUrl(), {background: false, container: c}).focusLocationBar()
+        onChosen: c => menu.win.newTab({container: c})
     }
     ProfileMenu {}
     SessionMenu { win: menu.win }
@@ -41,7 +40,7 @@ QQC2.Menu {
         QQC2.MenuItem { text: "Bookmark This Page"; icon.name: "bookmark-new"; onTriggered: win.toggleBookmarkFromMenu() }
         QQC2.MenuItem { text: "Bookmark All Tabs…"; icon.name: "bookmarks"; onTriggered: win.bookmarkAllTabs() }
         QQC2.MenuItem { text: "Manage Bookmarks"; icon.name: "bookmarks-organize"; onTriggered: app.showLibrary("bookmarks") }
-        QQC2.MenuItem { text: "Bookmarks Sidebar"; icon.name: "view-sidetree"; onTriggered: win.showSidebar("bookmarks") }
+        QQC2.MenuItem { text: "Bookmarks Sidebar"; icon.name: "view-sidetree"; onTriggered: win.toggleSidebar("bookmarks") }
         QQC2.MenuItem { text: "Show Bookmarks Toolbar"; checkable: true; checked: win.showBookmarksBar; onTriggered: Browser.setSetting("appearance.showBookmarksToolbar", JSON.stringify(checked)) }
         QQC2.MenuSeparator {}
         BookmarkFolderMenu { title: "Bookmarks Menu"; folderId: JSON.parse(Browser.bookmarkRoots()).menu; bar: win.bookmarksOpener }
@@ -52,7 +51,7 @@ QQC2.Menu {
         title: "History"
         icon.name: "document-open-recent"
         QQC2.MenuItem { text: "Show All History"; icon.name: "document-open-recent"; onTriggered: app.showLibrary("history") }
-        QQC2.MenuItem { text: "History Sidebar"; icon.name: "view-sidetree"; onTriggered: win.showSidebar("history") }
+        QQC2.MenuItem { text: "History Sidebar"; icon.name: "view-sidetree"; onTriggered: win.toggleSidebar("history") }
         QQC2.MenuItem { text: "Clear Recent History…"; icon.name: "edit-clear-history"; onTriggered: app.showClearHistory() }
         QQC2.MenuSeparator {}
         QQC2.Menu {
@@ -99,8 +98,8 @@ QQC2.Menu {
         QQC2.MenuItem { text: "Page Info"; icon.name: "documentinfo"; enabled: !!win.currentTab; onTriggered: app.showPageInfo(win.currentTab) }
         QQC2.MenuItem { text: "Developer Tools"; icon.name: "utilities-terminal"; onTriggered: win.currentTab.showDevTools() }
         QQC2.MenuSeparator {}
-        QQC2.MenuItem { text: "Bookmarks Sidebar"; checkable: true; checked: win.sidebar === "bookmarks"; onTriggered: win.showSidebar("bookmarks") }
-        QQC2.MenuItem { text: "History Sidebar"; checkable: true; checked: win.sidebar === "history"; onTriggered: win.showSidebar("history") }
+        QQC2.MenuItem { text: "Bookmarks Sidebar"; checkable: true; checked: win.sidebar === "bookmarks"; onTriggered: win.toggleSidebar("bookmarks") }
+        QQC2.MenuItem { text: "History Sidebar"; checkable: true; checked: win.sidebar === "history"; onTriggered: win.toggleSidebar("history") }
         QQC2.MenuSeparator {}
         QQC2.MenuItem { text: "Menu Bar"; checkable: true; checked: !!app.liveSettings["appearance.showMenuBar"]; onTriggered: Browser.setSetting("appearance.showMenuBar", JSON.stringify(checked)) }
         QQC2.MenuItem { text: "Customize Toolbar…"; icon.name: "configure-toolbars"; onTriggered: win.customizeToolbar() }

@@ -7,8 +7,8 @@ use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use gstreamer as gst;
 use gstreamer_video as video;
@@ -139,22 +139,54 @@ pub(crate) fn play_no_more(id: u64) {
 
 // ---- on Kite's ----
 
-/// The processes whose pages the user lets have a camera, or a microphone.
-static ALLOWED: Mutex<Vec<(u64, Kind)>> = Mutex::new(Vec::new());
+/// The pages the user lets have a camera, or a microphone, each with its process.
+static ALLOWED: Mutex<Vec<(u64, u64, Kind)>> = Mutex::new(Vec::new());
+/// Whether a process says that its pages have one ([`crate::set_signs`]).
+pub(crate) static SIGNS: OnceLock<fn(u64, Kind) -> bool> = OnceLock::new();
+/// How long it has to say so: it does at once, unless it is very busy.
+const TO_SAY_SO: Duration = Duration::from_secs(10);
 
-pub(crate) fn allow(process: u64, camera: bool, microphone: bool) {
-    static CLEARS: std::sync::Once = std::sync::Once::new();
-    CLEARS.call_once(|| kweb_bridge::on_gone(|gone| lock(&ALLOWED).retain(|(process, _)| *process != gone)));
+pub(crate) fn allow(process: u64, page: u64, camera: bool, microphone: bool) {
     let mut allowed = lock(&ALLOWED);
+    // (What was for pages that are there no more goes with them.)
+    allowed.retain(|(process, page, _)| theirs::process_of_page(*page) == Some(*process));
     for (kind, yes) in [(Kind::Camera, camera), (Kind::Microphone, microphone)] {
-        if yes && !allowed.contains(&(process, kind)) {
-            allowed.push((process, kind));
+        if yes && !allowed.contains(&(process, page, kind)) {
+            allowed.push((process, page, kind));
         }
     }
 }
 
+pub(crate) fn disallow(view: u64) {
+    lock(&ALLOWED).retain(|(process, page, _)| theirs::page_of(*process, *page).is_some_and(|page| page.view != view));
+}
+
 fn may_have(kind: Kind) -> bool {
-    kweb_bridge::caller().is_none_or(|(process, _)| lock(&ALLOWED).contains(&(process, kind)))
+    let is_there = |process, page| theirs::process_of_page(page) == Some(process);
+    kweb_bridge::caller()
+        .is_none_or(|(process, _)| lock(&ALLOWED).iter().any(|(whose, page, what)| (*whose, *what) == (process, kind) && is_there(process, *page)))
+}
+
+/// Whether a process shows the sign for what it has of a device.
+struct Sign {
+    process: u64,
+    kind: Kind,
+    last: Instant,
+    is_shown: bool,
+}
+
+impl Sign {
+    /// Whether it is to get what comes from the device now: not without the sign. (A page may
+    /// be held up, by a question of its own say, and shows it after: it goes on then.)
+    fn is_shown(&mut self) -> bool {
+        if self.is_shown && self.last.elapsed() < TO_SAY_SO {
+            return true;
+        }
+        let is_shown = SIGNS.get().is_none_or(|shown| shown(self.process, self.kind))
+            || self.is_shown && !theirs::refused(self.process, format_args!("have a {:?} without saying so", self.kind));
+        (self.last, self.is_shown) = (Instant::now(), is_shown);
+        is_shown
+    }
 }
 
 /// What the process that asks knows a device by: the name of the system's tells its make.
@@ -212,6 +244,10 @@ fn give(mut wanted: Wanted) -> Result<Given, Failure> {
         }
     }
     let unreadable = |e: std::io::Error| Failure::Unreadable(e.to_string());
+    let device_of = match &wanted {
+        Wanted::Device(kind, _) => kweb_bridge::caller().map(|(process, _)| (process, *kind)),
+        Wanted::Screen(_) => None,
+    };
     let track = match wanted {
         Wanted::Device(kind, wish) => crate::open(kind, &wish),
         Wanted::Screen(wish) => crate::screen::share(&wish),
@@ -232,7 +268,8 @@ fn give(mut wanted: Wanted) -> Result<Given, Failure> {
         .name("kweb-capture".into())
         .spawn(move || {
             let _listens = track.listen_by_line(line.clone());
-            line.write_all(ours, caps);
+            let mut sign = device_of.map(|(process, kind)| Sign { process, kind, last: Instant::now(), is_shown: true });
+            line.write_all(ours, caps, || sign.as_mut().is_none_or(Sign::is_shown));
             track.stop();
         })
         .map_err(unreadable)?;
@@ -268,8 +305,9 @@ impl Line {
         self.more.notify_one();
     }
 
-    /// Until there is no more, or the page's side is gone.
-    fn write_all(&self, mut to: UnixStream, mut known: String) {
+    /// Until there is no more, or the page's side is gone. What comes while the page may not
+    /// have it (`may_have`) is left out.
+    fn write_all(&self, mut to: UnixStream, mut known: String, mut may_have: impl FnMut() -> bool) {
         let mut said: Option<gst::Caps> = None;
         loop {
             let next = {
@@ -285,6 +323,12 @@ impl Line {
                 }
             };
             let Some((buffer, caps)) = next else { break };
+            if !may_have() {
+                if is_gone(&to) {
+                    break;
+                }
+                continue;
+            }
             let mut sent = Ok(());
             if caps.is_some() && caps != said {
                 let text = caps.as_ref().map(|caps| caps.to_string()).unwrap_or_default();
@@ -348,13 +392,34 @@ mod tests {
         }
         line.end();
         let (ours, theirs) = UnixStream::pair().unwrap();
-        line.write_all(ours, caps.to_string());
+        line.write_all(ours, caps.to_string(), || true);
         let heard = Mutex::new(Vec::new());
         read(theirs, caps.clone(), |sample, _| {
             lock(&heard).push((sample.buffer().unwrap().map_readable().unwrap()[0], sample.caps_owned().unwrap()));
         });
         // (The first is missed: there is room for three.)
         assert_eq!(*lock(&heard), [(2, caps), (3, other.clone()), (4, other)]);
+    }
+
+    /// What comes while the page may not have it is left out, and the line goes on after.
+    #[test]
+    fn a_page_without_the_sign_waits_for_it() {
+        gst::init().unwrap();
+        let caps: gst::Caps = "audio/x-raw,format=F32LE,rate=48000,channels=1,layout=interleaved".parse().unwrap();
+        let line = Line { waits: Mutex::default(), more: Condvar::new(), most: 5 };
+        for number in 1u8..=4 {
+            line.put(gst::Buffer::from_slice(vec![number; 8]), Some(&caps));
+        }
+        line.end();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut asked = 0;
+        line.write_all(ours, caps.to_string(), || {
+            asked += 1;
+            !(2..=3).contains(&asked)
+        });
+        let heard = Mutex::new(Vec::new());
+        read(theirs, caps, |sample, _| lock(&heard).push(sample.buffer().unwrap().map_readable().unwrap()[0]));
+        assert_eq!(*lock(&heard), [1, 4]);
     }
 
     /// Rows with something between them come without it.

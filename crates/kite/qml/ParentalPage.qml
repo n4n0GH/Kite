@@ -19,21 +19,19 @@ ColumnLayout {
     // The lists were asked for: their state is read again for a while.
     property int watching: 0
     property string message: ""
-    // What's changed and not applied yet: profile → what it's held to (null: not a child's).
-    property var edits: ({})
     // The child's profile whose limits are shown.
     property string editing: ""
     signal reloaded()
 
     function refresh() { st = JSON.parse(Browser.parental()) }
     function profileOf(name) { return st.profiles.find(p => p.name === name) || {} }
-    function held(name) { return name in edits ? edits[name] : (profileOf(name).restrictions || null) }
+    // What a profile is held to, with what's changed and not applied yet (null: not a child's).
+    function held(name) { return prefs.staged("parental:" + name, profileOf(name).restrictions || null) }
     function isChild(name) { return held(name) !== null }
     function change(name, r) {
-        const e = Object.assign({}, edits); e[name] = r; edits = e
-        prefs.stage("parental:" + name, () => {
+        prefs.stage("parental:" + name, r, () => {
             const error = Browser.parentalSetChild(name, r ? JSON.stringify(r) : "")
-            if (error !== "") prefs.app.toast(error, "dialog-error")
+            if (error !== "") prefs.notice(error)
         })
     }
     function patch(p) { if (editing !== "" && isChild(editing)) change(editing, Object.assign({}, held(editing), p)) }
@@ -48,10 +46,12 @@ ColumnLayout {
         target: Browser
         function onParentalChanged() {
             page.refresh()
-            // (Applied, or changed from a page: what's shown starts over from what's kept.)
-            if (!page.prefs.changed) { page.edits = ({}); page.reloaded() }
+            // (Changed from a page: what's shown starts over from what's kept.)
+            if (!page.prefs.changed) page.reloaded()
         }
     }
+    // (And once it is applied, or refused.)
+    Connections { target: page.prefs; function onChangedChanged() { if (!page.prefs.changed) page.reloaded() } }
     Timer { interval: 1500; repeat: true; running: page.watching > 0; onTriggered: { page.watching--; page.refresh() } }
 
     SettingsHint {
@@ -138,7 +138,7 @@ ColumnLayout {
                     enabled: curPass.text !== "" && newPass.text.length >= page.st.minPassword && newPass.text === newPass2.text
                     onClicked: {
                         page.message = Browser.parentalSetPassword(curPass.text, newPass.text)
-                        if (page.message === "") { changeFields.visible = false; page.prefs.app.toast("The parent password is changed", "dialog-password") }
+                        if (page.message === "") { changeFields.visible = false; page.prefs.notice("The parent password is changed") }
                         curPass.text = ""; newPass.text = ""; newPass2.text = ""
                     }
                 }
@@ -229,7 +229,7 @@ ColumnLayout {
                     // (The lists are this Kite's to fetch for the profile it runs.)
                     visible: !!page.st.child && page.editing === page.st.profile
                     QQC2.Button { text: "Update Lists Now"; icon.name: "view-refresh"; enabled: adult.checked; onClicked: { Browser.parentalUpdateLists(); page.watching = 40 } }
-                    QQC2.Label { opacity: 0.7; text: page.st.sites > 0 ? page.st.sites.toLocaleString(Qt.locale(), "f", 0) + " sites listed" : "No list downloaded yet" }
+                    QQC2.Label { opacity: 0.7; text: (page.cur.lists || []).length === 0 ? "No list is chosen, so no adult site is blocked" : page.st.sites > 0 ? page.st.sites.toLocaleString(Qt.locale(), "f", 0) + " sites listed" : "No list downloaded yet" }
                 }
                 QQC2.CheckBox { text: "Keep search engines to safe search"; checked: !!page.cur.safeSearch; onToggled: page.patch({safeSearch: checked}) }
                 SettingsHint { text: "Google, YouTube, Bing, DuckDuckGo and Ecosia are sent to their safe search that can't be switched off. Search engines without one, such as Startpage, are blocked. Followed from when the profile is opened next." }

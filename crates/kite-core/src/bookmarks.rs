@@ -30,9 +30,9 @@ pub struct Node {
     pub keyword: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::util::is_zero")]
     pub visit_count: i64,
-    #[serde(default, rename = "dateAdded", skip_serializing_if = "is_zero")]
+    #[serde(default, rename = "dateAdded", skip_serializing_if = "crate::util::is_zero")]
     pub date_added: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expanded: Option<bool>,
@@ -40,10 +40,6 @@ pub struct Node {
     pub expanded_sidebar: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Node>,
-}
-
-fn is_zero(v: &i64) -> bool {
-    *v == 0
 }
 
 impl Node {
@@ -80,20 +76,57 @@ pub struct Bookmarks {
     next_id: u64,
 }
 
-impl Bookmarks {
-    pub fn load(path: PathBuf) -> Self {
-        let mut roots: Vec<Node> = Vec::new();
-        let parsed: Option<Value> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let fresh = parsed.is_none();
-        for (key, title) in ROOTS {
-            let node = parsed
-                .as_ref()
-                .and_then(|v| v.get("roots")?.get(key).cloned())
-                .and_then(|v| serde_json::from_value::<Node>(v).ok())
-                .unwrap_or_else(|| Node::folder(title));
-            roots.push(Node { name: title.into(), kind: Kind::Folder, ..node });
+/// The three top folders of a file in Falkon's format, and how many entries in it had to
+/// be left out (of a kind Kite doesn't know, or with something else where a text belongs).
+/// An error if it isn't such a file.
+pub fn parse(data: &[u8]) -> anyhow::Result<(Vec<Node>, usize)> {
+    fn node(mut v: Value, left_out: &mut usize) -> Option<Node> {
+        let children = v.as_object_mut().and_then(|o| o.remove("children"));
+        let Ok(mut n) = serde_json::from_value::<Node>(v) else {
+            *left_out += 1;
+            return None;
+        };
+        n.children = nodes(children, left_out);
+        Some(n)
+    }
+    fn nodes(children: Option<Value>, left_out: &mut usize) -> Vec<Node> {
+        match children {
+            Some(Value::Array(all)) => all.into_iter().filter_map(|c| node(c, left_out)).collect(),
+            _ => vec![],
         }
-        if fresh {
+    }
+    let mut file: Value = serde_json::from_slice(data)?;
+    let Some(roots) = file.get_mut("roots").and_then(Value::as_object_mut) else { anyhow::bail!("It holds no bookmarks in Falkon's format.") };
+    let mut left_out = 0;
+    let tops = ROOTS.iter().map(|(key, title)| {
+        let children = roots.get_mut(*key).and_then(|r| r.as_object_mut()?.remove("children"));
+        let top = roots.remove(*key).and_then(|r| serde_json::from_value::<Node>(r).ok()).unwrap_or_else(|| Node::folder(title));
+        Node { name: (*title).into(), kind: Kind::Folder, children: nodes(children, &mut left_out), ..top }
+    });
+    Ok((tops.collect(), left_out))
+}
+
+impl Bookmarks {
+    /// The profile's bookmarks. A file that can't be read, or not all of it, is kept
+    /// beside the new one (`util::set_aside`).
+    pub fn load(path: PathBuf) -> Self {
+        let (mut roots, lost) = match std::fs::read(&path) {
+            Ok(data) => match parse(&data) {
+                Ok((roots, 0)) => (roots, false),
+                Ok((roots, left_out)) => (roots, crate::util::set_aside(&path, &format!("{left_out} of its entries are no bookmarks"))),
+                Err(e) => {
+                    crate::util::set_aside(&path, &e.to_string());
+                    (vec![], false)
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (vec![], false),
+            Err(e) => {
+                crate::util::set_aside(&path, &e.to_string());
+                (vec![], false)
+            }
+        };
+        if roots.is_empty() {
+            roots = ROOTS.iter().map(|(_, title)| Node::folder(title)).collect();
             roots[1].children = vec![
                 Node::url("KDE Community", "https://kde.org/"),
                 Node::url("KDE Apps", "https://apps.kde.org/"),
@@ -104,6 +137,9 @@ impl Bookmarks {
         root.children = roots;
         let mut b = Bookmarks { path, root, next_id: 1 };
         b.assign_ids();
+        if lost {
+            let _ = b.save();
+        }
         b
     }
 
@@ -179,6 +215,17 @@ impl Bookmarks {
         f(&self.root, id)
     }
 
+    /// A folder that can take bookmarks: not the one the three top folders are in, as
+    /// only those are saved.
+    fn folder_mut(&mut self, id: u64) -> anyhow::Result<&mut Node> {
+        let top = self.root.id;
+        self.find_mut(id).filter(|n| n.kind == Kind::Folder && id != top).ok_or_else(|| anyhow::anyhow!("no such folder"))
+    }
+
+    fn is_top_folder(&self, id: u64) -> bool {
+        id == self.root.id || self.root.children.iter().any(|r| r.id == id)
+    }
+
     pub fn insert(&mut self, parent: u64, index: Option<usize>, mut node: Node) -> anyhow::Result<u64> {
         fn renumber(n: &mut Node, next: &mut u64) {
             n.id = *next;
@@ -191,7 +238,7 @@ impl Bookmarks {
         renumber(&mut node, &mut next);
         self.next_id = next;
         let id = node.id;
-        let p = self.find_mut(parent).filter(|p| p.kind == Kind::Folder).ok_or_else(|| anyhow::anyhow!("no such folder"))?;
+        let p = self.folder_mut(parent)?;
         let idx = index.unwrap_or(p.children.len()).min(p.children.len());
         p.children.insert(idx, node);
         self.save()?;
@@ -199,7 +246,7 @@ impl Bookmarks {
     }
 
     pub fn remove(&mut self, id: u64) -> anyhow::Result<Node> {
-        if self.root.children.iter().any(|r| r.id == id) || id == self.root.id {
+        if self.is_top_folder(id) {
             anyhow::bail!("cannot remove a root folder");
         }
         let (parent, idx) = self.parent_of(id).ok_or_else(|| anyhow::anyhow!("no such bookmark"))?;
@@ -226,6 +273,11 @@ impl Bookmarks {
     }
 
     pub fn move_to(&mut self, id: u64, parent: u64, index: Option<usize>) -> anyhow::Result<()> {
+        if self.is_top_folder(id) {
+            anyhow::bail!("cannot move a root folder");
+        }
+        // (Before anything is taken out: what has nowhere to go must stay where it is.)
+        self.folder_mut(parent)?;
         // refuse moving a folder into itself
         if let Some(n) = self.find(id) {
             if self.subtree_contains(n, parent) {
@@ -234,7 +286,7 @@ impl Bookmarks {
         }
         let (old_parent, old_idx) = self.parent_of(id).ok_or_else(|| anyhow::anyhow!("no such bookmark"))?;
         let node = self.find_mut(old_parent).unwrap().children.remove(old_idx);
-        let p = self.find_mut(parent).ok_or_else(|| anyhow::anyhow!("no such folder"))?;
+        let p = self.folder_mut(parent)?;
         let mut idx = index.unwrap_or(p.children.len());
         if old_parent == parent && old_idx < idx {
             idx -= 1;
@@ -343,5 +395,45 @@ mod tests {
         let b2 = Bookmarks::load(p);
         assert_eq!(b2.search("rust").len(), 1);
         assert_eq!(b2.find(b2.toolbar_id()).unwrap().children.len(), 1);
+    }
+
+    #[test]
+    fn nothing_is_moved_where_it_would_be_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = Bookmarks::load(dir.path().join("bookmarks.json"));
+        let (bar, menu) = (b.toolbar_id(), b.menu_id());
+        let page = b.insert(bar, None, Node::url("a", "https://a.example/")).unwrap();
+        let other = b.insert(bar, None, Node::url("b", "https://b.example/")).unwrap();
+        // A folder that isn't there, one that is none, and the one around the top folders.
+        for to in [999, other, b.root.id] {
+            assert!(b.move_to(page, to, None).is_err());
+            assert_eq!(b.parent_of(page), Some((bar, 0)));
+            assert!(b.insert(to, None, Node::folder("x")).is_err());
+        }
+        for top in [bar, menu, b.unsorted_id(), b.root.id] {
+            assert!(b.move_to(top, menu, None).is_err());
+        }
+        assert_eq!(b.root.children.len(), 3);
+        b.save().unwrap();
+    }
+
+    #[test]
+    fn a_bookmark_that_cant_be_read_costs_itself_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bookmarks.json");
+        let text = r#"{"roots":{"bookmark_menu":{"type":"folder","children":[
+            {"type":"url","name":"A","url":"https://a.example/"},{"type":"smart","name":"new kind"},
+            {"type":"folder","name":"F","children":[{"type":"url","name":7},{"type":"url","name":"B","url":"https://b.example/"}]}]}}}"#;
+        std::fs::write(&path, text).unwrap();
+        for _ in 0..2 {
+            let b = Bookmarks::load(path.clone());
+            assert_eq!(b.search("example").iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        }
+        // The file as it was is beside it, once.
+        assert_eq!(std::fs::read_to_string(dir.path().join("bookmarks.json.damaged")).unwrap(), text);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        // Another program's file isn't one of Kite's own with the links a new profile gets.
+        assert!(parse(br#"{"name": "something else"}"#).is_err());
+        assert!(parse(b"").is_err());
     }
 }

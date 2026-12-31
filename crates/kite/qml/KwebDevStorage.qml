@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kite
+import "sourcepretty.js" as Pretty
 
 // The storage of kweb's developer tools (KwebDevTools.qml): what the page's site keeps
 // in localStorage and sessionStorage, and its cookies, to look at, change and remove.
@@ -99,7 +100,7 @@ FocusScope {
         ])
     }
     function remove(area, key) {
-        dev.call("storageRemove", [area, key], r => answer(r, () => { selected = null }))
+        dev.call("storageRemove", [area, key], r => answer(r, () => { if (selected && selected.area === area && selected.key === key) selected = null }))
     }
     function step(by) {
         const items = rows.map((r, i) => [r, i]).filter(p => p[0].kind === "item")
@@ -247,23 +248,20 @@ FocusScope {
             QQC2.SplitView.fillWidth: true
             // Changed here and not saved yet.
             property bool dirty: false
+            onDirtyChanged: if (dirty) st.saved = ""
             // A new entry (its kind is the chosen one's).
             readonly property bool making: !!st.selected && st.selected.key === null
             readonly property string areaTitle: st.selected ? (st.areas.find(a => a.area === st.selected.area) || {title: ""}).title : ""
             // Whether the value is JSON (an object or a list), shown formatted then.
-            readonly property var asJson: {
-                if (!st.entry) return null
-                const v = st.entry[1].trim()
-                if (!/^[\[{]/.test(v)) return null
-                try { return JSON.parse(v) } catch (e) { return null }
-            }
+            readonly property bool isJson: !!st.entry && /^\s*[\[{]/.test(st.entry[1]) && readsAsJson(st.entry[1])
+            function readsAsJson(t) { try { JSON.parse(t); return true } catch (e) { return false } }
             property bool formatted: true
             // The entry's text in the fields: when another is chosen, or when the page
             // changed it and nothing here is unsaved.
             function load() {
                 if (dirty) return
                 nameField.text = st.entry ? st.entry[0] : ""
-                valueEdit.text = !st.entry ? "" : asJson !== null && formatted ? JSON.stringify(asJson, null, 2) : st.entry[1]
+                valueEdit.text = !st.entry ? "" : isJson && formatted ? Pretty.json(st.entry[1]) : st.entry[1]
                 expiresField.text = ""
                 dirty = false
             }
@@ -275,13 +273,10 @@ FocusScope {
             // (Switched: shown afresh, what was changed and not saved let go.)
             onFormattedChanged: { dirty = false; load() }
             // What is to be written: the value as it is in the field (JSON shown formatted
-            // is written back as compactly as it came, if it still is JSON).
+            // is written back without the spaces between its parts, if it still is JSON).
             function valueToSave() {
                 const t = valueEdit.text
-                if (asJson !== null && formatted) {
-                    try { return JSON.stringify(JSON.parse(t)) } catch (e) { return null }
-                }
-                return t
+                return !isJson || !formatted ? t : readsAsJson(t) ? Pretty.jsonCompact(t) : null
             }
             function isSave(event) { return event.key === Qt.Key_S && (event.modifiers & Qt.ControlModifier) && !(event.modifiers & Qt.ShiftModifier) }
             function save() {
@@ -345,11 +340,11 @@ FocusScope {
                         text: st.entry ? st.entry[1].length.toLocaleString(Qt.locale("en_US"), "f", 0) + " characters" : ""
                     }
                     QQC2.CheckBox {
-                        visible: editor.asJson !== null
+                        visible: editor.isJson
                         text: "Formatted"
                         checked: editor.formatted
                         onToggled: editor.formatted = checked
-                        QQC2.ToolTip.text: "Shown indented as JSON; saved as compactly as it came"
+                        QQC2.ToolTip.text: "Shown indented as JSON; saved without the spaces between its parts"
                         QQC2.ToolTip.visible: hovered
                         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }

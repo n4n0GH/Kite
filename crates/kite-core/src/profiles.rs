@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// The default profile's name until it's given another, and always a way to say it.
 pub const DEFAULT: &str = "default";
-/// Directories of `--private` runs (paths: `private-<pid>`), not profiles.
+/// Directories of `--private` runs (paths: `private-<pid>-<random letters>`), not profiles.
 const PRIVATE_PREFIX: &str = "private-";
 const LOCK_FILE: &str = "profile.lock";
 /// A profile's picture, in its directory: it's renamed and deleted with it.
@@ -57,16 +57,19 @@ impl Default for Choices {
 
 pub struct Profiles {
     base: PathBuf,
+    /// Where the profiles' disk caches are (`paths::cache_dir`), if they are looked after.
+    cache: Option<PathBuf>,
 }
 
 impl Profiles {
-    /// `base`: what holds the `profiles` directory (`paths::base_dir`).
+    /// `base`: what holds the `profiles` directory (`paths::base_dir`). (The caches lie
+    /// elsewhere, and are left alone.)
     pub fn at(base: &Path) -> Self {
-        Self { base: base.to_owned() }
+        Self { base: base.to_owned(), cache: None }
     }
 
     pub fn open() -> anyhow::Result<Self> {
-        Ok(Self::at(&crate::paths::base_dir()?))
+        Ok(Self { base: crate::paths::base_dir()?, cache: crate::paths::cache_dir() })
     }
 
     fn dir(&self, name: &str) -> PathBuf {
@@ -76,6 +79,24 @@ impl Profiles {
     /// The profile's logs and crash report (`crashlog::dir`), kept beside it.
     fn logs_dir(&self, name: &str) -> PathBuf {
         self.base.join("logs").join(name)
+    }
+
+    /// The profile's disk caches: pages and pictures it has seen, by which sites could
+    /// also tell the next profile of its name for the same person.
+    fn cache_dir(&self, name: &str) -> Option<PathBuf> {
+        Some(crate::paths::profile_cache(self.cache.as_ref()?, name))
+    }
+
+    /// As a profile is opened: takes over the caches an older Kite kept for it, which
+    /// wrote "_" for a space in its name. (Unless a profile is really called that.)
+    pub fn adopt_old_cache(&self, name: &str) {
+        let old = name.replace(' ', "_");
+        let (Some(from), Some(to)) = (self.cache_dir(&old), self.cache_dir(name)) else { return };
+        if old != name && from.is_dir() && !to.exists() && !self.dir(&old).exists() {
+            if let Err(e) = std::fs::rename(&from, &to) {
+                log::warn!("{} can't be renamed: {e}", from.display());
+            }
+        }
     }
 
     /// The default profile's name: "default", or what it was renamed to.
@@ -171,7 +192,7 @@ impl Profiles {
     }
 
     pub fn create(&self, name: &str) -> anyhow::Result<()> {
-        validate(name)?;
+        validate_new(name)?;
         if let Some(why) = self.taken(name, None) {
             anyhow::bail!(why);
         }
@@ -192,10 +213,12 @@ impl Profiles {
             anyhow::bail!("There is no profile named “{name}”.");
         }
         std::fs::remove_dir_all(dir)?;
-        // Its logs and crash report go with it: they hold addresses it visited.
-        if let Err(e) = std::fs::remove_dir_all(self.logs_dir(name)) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(e.into());
+        // Its caches, logs and crash report go with it: they hold what it visited.
+        for rest in self.cache_dir(name).into_iter().chain([self.logs_dir(name)]) {
+            if let Err(e) = std::fs::remove_dir_all(rest) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e.into());
+                }
             }
         }
         // (A new profile of that name isn't a child's for having been one.)
@@ -208,7 +231,7 @@ impl Profiles {
 
     pub fn rename(&self, from: &str, to: &str) -> anyhow::Result<()> {
         validate(from)?;
-        validate(to)?;
+        validate_new(to)?;
         if self.in_use(from) {
             anyhow::bail!("“{from}” is open in Kite. Close it first.");
         }
@@ -229,13 +252,16 @@ impl Profiles {
         }
         // A child's profile stays one under its new name.
         crate::parental::Parental::at(&self.base).renamed(from, to);
-        // Its logs and crash report keep its name. (Any left under the new name
+        // Its caches, logs and crash report keep its name. (Any left under the new name
         // are of a profile deleted by an older Kite, which kept them.)
-        if self.logs_dir(from).is_dir() {
+        for (old, new) in [(Some(self.logs_dir(from)), Some(self.logs_dir(to))), (self.cache_dir(from), self.cache_dir(to))] {
+            let (Some(old), Some(new)) = (old, new) else { continue };
             if !to.eq_ignore_ascii_case(from) {
-                let _ = std::fs::remove_dir_all(self.logs_dir(to));
+                let _ = std::fs::remove_dir_all(&new);
             }
-            let _ = std::fs::rename(self.logs_dir(from), self.logs_dir(to));
+            if old.is_dir() {
+                let _ = std::fs::rename(old, new);
+            }
         }
         // The one offered first follows its new name; so does which one is the default.
         let mut choices = self.choices();
@@ -255,7 +281,7 @@ impl Profiles {
     }
 
     pub fn choices(&self) -> Choices {
-        std::fs::read_to_string(self.base.join("profiles.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        crate::util::load_json(&self.base.join("profiles.json")).unwrap_or_default()
     }
 
     pub fn set_choices(&self, c: &Choices) -> anyhow::Result<()> {
@@ -314,15 +340,27 @@ pub fn lock(root: &Path) -> Option<File> {
 /// Names become directory names, and are passed around in menus and arguments.
 pub fn validate(name: &str) -> anyhow::Result<()> {
     let ok = !name.is_empty()
-        && name.len() <= 40
+        && name.chars().count() <= 40
         && !name.starts_with(['.', '-', ' '])
         && !name.ends_with(' ')
         && !name.starts_with(PRIVATE_PREFIX)
         && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'));
     if !ok {
+        if name.chars().count() > 40 {
+            anyhow::bail!("A profile's name can have 40 characters at most.");
+        }
         anyhow::bail!("Profile names can have letters, digits, spaces, “-”, “_” and “.”, and can't start with a dot or “private-”.");
     }
     Ok(())
+}
+
+/// For a name that is new. (The logs of private runs are in a folder named "private",
+/// crashlog::dir; Kite up to 1.1.17 let a profile have that name, which stays a profile.)
+fn validate_new(name: &str) -> anyhow::Result<()> {
+    if name.eq_ignore_ascii_case("private") {
+        anyhow::bail!("A profile can't be named “private”.");
+    }
+    validate(name)
 }
 
 #[cfg(test)]
@@ -522,6 +560,41 @@ mod tests {
         assert!(p.set_avatar("Job", Some(&[PNG_SIGNATURE, &vec![0; AVATAR_LIMIT][..]].concat())).is_err());
         assert_eq!(avatar("Job"), "");
         assert!(!dir.path().join("profiles/missing").exists() && !dir.path().join("evil").exists());
+    }
+
+    #[test]
+    fn caches_of_an_older_kite_are_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let p = Profiles { base: dir.path().to_owned(), cache: Some(cache.clone()) };
+        let of = |name: &str| crate::paths::profile_cache(&cache, name);
+        std::fs::create_dir_all(of("Work_Home").join("old")).unwrap();
+        p.create("Work Home").unwrap();
+        p.create("Work_Home").unwrap();
+        p.adopt_old_cache("Work Home");
+        assert!(of("Work_Home").exists() && !of("Work Home").exists(), "another profile's");
+        std::fs::remove_dir_all(dir.path().join("profiles/Work_Home")).unwrap();
+        p.adopt_old_cache("Work Home");
+        assert!(!of("Work_Home").exists() && of("Work Home").join("old").exists());
+    }
+
+    #[test]
+    fn caches_go_with_their_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let p = Profiles { base: dir.path().to_owned(), cache: Some(cache.clone()) };
+        let of = |name: &str| crate::paths::profile_cache(&cache, name);
+        assert_ne!(of("Work Home"), of("Work_Home"));
+        for name in ["Work Home", "Work_Home"] {
+            p.create(name).unwrap();
+            std::fs::create_dir_all(of(name).join("QtWebEngine")).unwrap();
+        }
+        // (Left by a profile of that name which an older Kite deleted.)
+        std::fs::create_dir_all(of("Job").join("old")).unwrap();
+        p.rename("Work Home", "Job").unwrap();
+        assert!(!of("Work Home").exists() && of("Job").join("QtWebEngine").exists() && !of("Job").join("old").exists());
+        p.delete("Job").unwrap();
+        assert!(!of("Job").exists() && of("Work_Home").exists());
     }
 
     #[test]

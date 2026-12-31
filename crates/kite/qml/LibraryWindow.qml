@@ -62,8 +62,15 @@ ManagerWindow {
                 if (range.currentIndex === 1) start = new Date().setHours(0, 0, 0, 0)
                 else if (range.currentIndex === 2) start = now - 7 * day
                 else if (range.currentIndex === 3) start = now - 30 * day
+                // (Every page visited comes by here: what is marked stays so, and the list where
+                // it is.)
+                const at = list.contentY - list.originY
                 rows = JSON.parse(Browser.history(search.text, start, 0, 2000))
-                selected = {}
+                const still = {}
+                for (const r of rows) if (selected[r.id]) still[r.id] = selected[r.id]
+                selected = still
+                list.forceLayout()
+                list.contentY = list.originY + Math.max(0, Math.min(at, list.contentHeight - list.height))
             }
             Component.onCompleted: reload()
             Connections { target: Browser; function onHistoryChanged() { hp.reload() } }
@@ -86,6 +93,7 @@ ManagerWindow {
                 onAccepted: Browser.clearHistory()
             }
             ListView {
+                id: list
                 model: hp.rows
                 section.property: "day"
                 section.delegate: Kirigami.ListSectionHeader { required property string section; width: ListView.view.width; text: section }
@@ -100,7 +108,7 @@ ManagerWindow {
                     readonly property color ink: RowInk.rowInk(Kirigami.Theme, Kirigami.Theme.textColor, highlighted || down, hovered)
                     readonly property color linkInk: RowInk.rowInk(Kirigami.Theme, Kirigami.Theme.linkColor, highlighted || down, hovered)
                     contentItem: RowLayout {
-                        QQC2.CheckBox { checked: !!hp.selected[modelData.id]; onToggled: { const s = Object.assign({}, hp.selected); if (checked) s[modelData.id] = true; else delete s[modelData.id]; hp.selected = s } }
+                        QQC2.CheckBox { Accessible.name: "Select"; checked: !!hp.selected[modelData.id]; onToggled: { const s = Object.assign({}, hp.selected); if (checked) s[modelData.id] = true; else delete s[modelData.id]; hp.selected = s } }
                         ColumnLayout {
                             spacing: 0
                             Layout.fillWidth: true
@@ -109,7 +117,6 @@ ManagerWindow {
                         }
                         QQC2.Label { text: new Date(modelData.date).toLocaleString(Qt.locale(), Locale.ShortFormat) + "  ·  " + modelData.count + "×"; color: histRow.ink; opacity: 0.7 }
                     }
-                    onDoubleClicked: w.openUrl(modelData.url, false)
                     onClicked: w.openUrl(modelData.url, false)
                     TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: w.openUrl(modelData.url, true) }
                 }
@@ -226,7 +233,7 @@ ManagerWindow {
                         onTriggered: {
                             const source = browserImport.sources[browserImport.chosen].source
                             browserImport.close()
-                            w.app.toast(Browser.importBookmarksFrom(JSON.stringify(source)))
+                            w.showPassiveNotification(Browser.importBookmarksFrom(JSON.stringify(source)), 6000)
                         }
                     },
                     Kirigami.Action { text: "Cancel"; icon.name: "dialog-cancel"; onTriggered: browserImport.close() }
@@ -253,8 +260,27 @@ ManagerWindow {
                     }
                 }
             }
-            FileDialog { id: importDialog; title: "Import Bookmarks (HTML or Falkon bookmarks.json)"; nameFilters: ["Bookmarks (*.html *.htm *.json)"]; onAccepted: w.app.toast(Browser.importBookmarks(selectedFile.toString())) }
-            FileDialog { id: exportDialog; title: "Export Bookmarks"; fileMode: FileDialog.SaveFile; nameFilters: ["HTML (*.html)"]; currentFile: "file://" + w.app.setting("downloads.directory") + "/bookmarks.html"; onAccepted: w.app.toast(Browser.exportBookmarks(selectedFile.toString())) }
+            FileDialog { id: importDialog; title: "Import Bookmarks (HTML or Falkon bookmarks.json)"; nameFilters: ["Bookmarks (*.html *.htm *.json)"]; onAccepted: w.showPassiveNotification(Browser.importBookmarks(selectedFile.toString()), 6000) }
+            FileDialog { id: exportDialog; title: "Export Bookmarks"; fileMode: FileDialog.SaveFile; nameFilters: ["HTML (*.html)"]; currentFile: w.app.fileUrl(w.app.setting("downloads.directory") + "/bookmarks.html"); onAccepted: w.showPassiveNotification(Browser.exportBookmarks(selectedFile.toString()), 6000) }
+            Kirigami.PromptDialog {
+                id: removeFolderDialog
+                property var folder: null
+                title: folder ? "Remove “" + folder.title + "”?" : ""
+                subtitle: folder ? "It has " + folder.children + (folder.children === 1 ? " entry" : " entries") + ", which go with it. This cannot be undone." : ""
+                standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
+                onAccepted: Browser.removeBookmark(folder.id)
+            }
+            // Where a bookmark or a folder can go: not into itself, nor what is in it.
+            function foldersFor(id) {
+                const out = []
+                let within = -1
+                for (const f of JSON.parse(Browser.bookmarkFolders())) {
+                    if (within >= 0 && f.depth > within) continue
+                    within = f.id === id ? f.depth : -1
+                    if (within < 0) out.push(f)
+                }
+                return out
+            }
             Kirigami.PromptDialog {
                 id: folderDialog
                 title: "New Folder"
@@ -298,15 +324,17 @@ ManagerWindow {
                             QQC2.Label { textFormat: Text.PlainText; text: row.modelData.title + (row.modelData.type === "folder" ? "  (" + row.modelData.children + ")" : ""); color: row.ink; elide: Text.ElideRight; Layout.fillWidth: true }
                             QQC2.Label { textFormat: Text.PlainText; visible: !!row.modelData.url; text: Browser.shownUrl(row.modelData.url || "") + (row.modelData.keyword ? "   ⌨ " + row.modelData.keyword : ""); color: row.linkInk; elide: Text.ElideMiddle; font: Kirigami.Theme.smallFont; Layout.fillWidth: true }
                         }
-                        KiteToolButton { icon.name: "go-up"; visible: row.index > 0 && search.text === ""; onClicked: Browser.moveBookmark(row.modelData.id, bp.folder, row.index - 1) }
-                        KiteToolButton { icon.name: "go-down"; visible: row.index < bp.rows.length - 1 && search.text === ""; onClicked: Browser.moveBookmark(row.modelData.id, bp.folder, row.index + 2) }
-                        KiteToolButton {
+                        SettingsRowButton { text: "Move up"; icon.name: "go-up"; visible: row.index > 0 && search.text === ""; onClicked: Browser.moveBookmark(row.modelData.id, bp.folder, row.index - 1) }
+                        SettingsRowButton { text: "Move down"; icon.name: "go-down"; visible: row.index < bp.rows.length - 1 && search.text === ""; onClicked: Browser.moveBookmark(row.modelData.id, bp.folder, row.index + 2) }
+                        SettingsRowButton {
+                            text: "Edit"
                             icon.name: "document-edit"; visible: row.modelData.type !== "separator"
                             onClicked: { bp.editing = row.modelData; eTitle.text = row.modelData.title; eUrl.text = row.modelData.url || ""; eKeyword.text = row.modelData.keyword || ""; eDesc.text = row.modelData.description || ""; editDialog.open() }
                         }
-                        KiteToolButton {
+                        SettingsRowButton {
+                            text: "Move to a folder"
                             icon.name: "folder-move"; visible: row.modelData.type !== "separator"
-                            onClicked: { moveMenu.folders = JSON.parse(Browser.bookmarkFolders()).filter(f => f.id !== row.modelData.id); moveMenu.popup() }
+                            onClicked: { moveMenu.folders = bp.foldersFor(row.modelData.id); moveMenu.popup() }
                             QQC2.Menu {
                                 id: moveMenu
                                 property var folders: []
@@ -319,7 +347,15 @@ ManagerWindow {
                                 }
                             }
                         }
-                        KiteToolButton { icon.name: "edit-delete"; onClicked: Browser.removeBookmark(row.modelData.id) }
+                        SettingsRowButton {
+                            text: "Remove"
+                            icon.name: "edit-delete"
+                            onClicked: {
+                                if (row.modelData.type !== "folder" || !row.modelData.children) { Browser.removeBookmark(row.modelData.id); return }
+                                removeFolderDialog.folder = row.modelData
+                                removeFolderDialog.open()
+                            }
+                        }
                     }
                     onClicked: {
                         if (modelData.type === "folder") bp.enter(modelData.id, modelData.title, false)
@@ -357,7 +393,7 @@ ManagerWindow {
             property int _begun: 0
             Connections { target: w.app; function onDownloadBegan() { dp._begun++ } }
             actions: [
-                Kirigami.Action { text: "Open Folder"; icon.name: "folder-open"; onTriggered: Qt.openUrlExternally("file://" + w.app.setting("downloads.directory")) },
+                Kirigami.Action { text: "Open Folder"; icon.name: "folder-open"; onTriggered: Qt.openUrlExternally(w.app.fileUrl(w.app.setting("downloads.directory"))) },
                 Kirigami.Action { text: "Clear List"; icon.name: "edit-clear-list"; enabled: dp.items.some(i => i.state !== "in_progress"); onTriggered: Browser.clearDownloads() }
             ]
             ListView {

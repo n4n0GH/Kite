@@ -68,10 +68,11 @@ pub fn pssh_boxes(data: &[u8]) -> Option<Vec<Pssh>> {
     let mut at = 0;
     while at < data.len() {
         let (size, kind, header) = box_header(&data[at..])?;
-        if kind != *b"pssh" || size < header + 4 + 16 || at + size > data.len() {
+        let end = end_of_box(at, size, data)?;
+        if kind != *b"pssh" || size < header + 4 + 16 {
             return None;
         }
-        let body = &data[at + header..at + size];
+        let body = &data[at + header..end];
         let version = body[0];
         let system: [u8; 16] = body[4..20].try_into().ok()?;
         let mut key_ids = Vec::new();
@@ -83,9 +84,14 @@ pub fn pssh_boxes(data: &[u8]) -> Option<Vec<Pssh>> {
             }
         }
         boxes.push(Pssh { system, key_ids });
-        at += size;
+        at = end;
     }
     Some(boxes)
+}
+
+/// Where a box that begins at `at` ends, if all of it is there. (A file may say any size.)
+fn end_of_box(at: usize, size: usize, data: &[u8]) -> Option<usize> {
+    at.checked_add(size).filter(|end| *end <= data.len())
 }
 
 /// A box's size, kind and header length (`None` if it is cut short).
@@ -283,6 +289,8 @@ const CONTENT_ENCODINGS: u32 = 0x6D80;
 const CONTENT_ENCODING: u32 = 0x6240;
 const CONTENT_ENCRYPTION: u32 = 0x5035;
 const CONTENT_ENC_KEY_ID: u32 = 0x47E2;
+/// The elements a key id is in, from the outermost on.
+const TO_KEY_IDS: [u32; 4] = [TRACK_ENTRY, CONTENT_ENCODINGS, CONTENT_ENCODING, CONTENT_ENCRYPTION];
 
 /// An element's id (with its marker bits) and how long it is.
 fn id(data: &[u8]) -> Option<(u32, usize)> {
@@ -358,7 +366,7 @@ impl WebmScanner {
                     if self.held.len() == whole {
                         let contents = self.held.split_off(length);
                         if element == TRACKS {
-                            webm_key_ids(&contents, &mut found);
+                            webm_key_ids(&contents, &TO_KEY_IDS, &mut found);
                             self.tracks = Some(contents);
                         } else {
                             self.info = Some(contents);
@@ -388,14 +396,15 @@ impl WebmScanner {
     }
 }
 
-/// The `ContentEncKeyID`s within elements' contents, through the tracks' encodings.
-fn webm_key_ids(mut data: &[u8], found: &mut Vec<Vec<u8>>) {
+/// The `ContentEncKeyID`s within elements' contents, down this way of elements, which each hold
+/// the next. (No other: elements within themselves, over and over, would fill the stack.)
+fn webm_key_ids(mut data: &[u8], way: &[u32], found: &mut Vec<Vec<u8>>) {
     while let Some((element, Some(size), length)) = header(data) {
         let end = (length + size as usize).min(data.len());
         let contents = &data[length..end];
-        match element {
-            TRACK_ENTRY | CONTENT_ENCODINGS | CONTENT_ENCODING | CONTENT_ENCRYPTION => webm_key_ids(contents, found),
-            CONTENT_ENC_KEY_ID if !contents.is_empty() && !found.iter().any(|known| known == contents) => found.push(contents.to_vec()),
+        match way.split_first() {
+            Some((next, rest)) if element == *next => webm_key_ids(contents, rest, found),
+            None if element == CONTENT_ENC_KEY_ID && !contents.is_empty() && !found.iter().any(|known| known == contents) => found.push(contents.to_vec()),
             _ => {}
         }
         data = &data[end..];
@@ -407,13 +416,13 @@ fn child_pssh_boxes(contents: &[u8]) -> Vec<u8> {
     let mut found = Vec::new();
     let mut at = 0;
     while let Some((size, kind, _)) = box_header(&contents[at..]) {
-        if size == usize::MAX || at + size > contents.len() {
+        let Some(end) = end_of_box(at, size, contents) else {
             break;
-        }
+        };
         if &kind == b"pssh" {
-            found.extend_from_slice(&contents[at..at + size]);
+            found.extend_from_slice(&contents[at..end]);
         }
-        at += size;
+        at = end;
     }
     found
 }
@@ -453,6 +462,30 @@ mod tests {
         assert_eq!(key_ids("webm", &KID), Ok(vec![KID]));
         assert_eq!(key_ids("bogus", b"{}"), Err(Refusal::UnknownType));
         assert_eq!(String::from_utf8(license_request(&[KID])).unwrap(), r#"{"kids":["AQIDBAUGBwgJCgsMDQ4PEA"],"type":"temporary"}"#);
+    }
+
+    /// A box that says it is so long that where it would end is before it.
+    #[test]
+    fn sizes_that_wrap() {
+        for back in [1u64, 8, 16, 40, 52] {
+            let mut long = 1u32.to_be_bytes().to_vec();
+            long.extend_from_slice(b"pssh");
+            long.extend_from_slice(&back.wrapping_neg().to_be_bytes());
+            long.extend_from_slice(&[0; 40]);
+            let data = [pssh(crate::COMMON_SYSTEM_ID, &[KID]), long].concat();
+            assert_eq!(key_ids("cenc", &data), Err(Refusal::Malformed), "{back}");
+            assert_eq!(child_pssh_boxes(&data), pssh(crate::COMMON_SYSTEM_ID, &[KID]), "{back}");
+        }
+    }
+
+    /// Elements within themselves, as deep as a file can have them.
+    #[test]
+    fn elements_in_themselves() {
+        let mut found = Vec::new();
+        // (Each of unknown contents but its size: the rest of all there is.)
+        let deep = [0xAE, 0x10, 0x7f, 0xff, 0xff].repeat(200_000);
+        webm_key_ids(&deep, &TO_KEY_IDS, &mut found);
+        assert!(found.is_empty());
     }
 
     #[test]

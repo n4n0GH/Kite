@@ -10,18 +10,16 @@
 //! has changed.
 
 use std::path::Path;
-#[cfg(feature = "kweb")]
 use std::path::PathBuf;
 
 const FOLDER: &str = "QTWEBENGINE_DICTIONARIES_PATH";
 
-/// Names QtWebEngine the folder. (Before it starts, and any other thread is there.)
+/// Names QtWebEngine the folder. (Before Qt and the engines start; the threads there are by then don't look at the environment.)
 pub fn init() {
     if let Some(folder) = kite_core::util::spell_dictionary_dir() {
         std::env::set_var(FOLDER, folder);
         return;
     }
-    #[cfg(feature = "kweb")]
     if let Some(own) = Converted::here() {
         std::env::set_var(FOLDER, &own.folder);
         let _ = OWN.set(own);
@@ -30,7 +28,6 @@ pub fn init() {
 
 /// The languages that QtWebEngine has a dictionary for, or can have one made for.
 pub fn names() -> Vec<String> {
-    #[cfg(feature = "kweb")]
     if OWN.get().is_some() {
         return kweb::spelling::dictionaries::installed().into_keys().collect();
     }
@@ -40,7 +37,6 @@ pub fn names() -> Vec<String> {
 /// Those of `languages` (from `names`) whose dictionary is there. With `make`, the others
 /// are made meanwhile, and `made` is called (on another thread) when there are more.
 pub fn ready(languages: Vec<String>, make: bool, made: impl FnOnce() + Send + 'static) -> Vec<String> {
-    #[cfg(feature = "kweb")]
     if let Some(own) = OWN.get() {
         return own.ready(languages, &kweb::spelling::dictionaries::installed(), make, made);
     }
@@ -48,13 +44,11 @@ pub fn ready(languages: Vec<String>, make: bool, made: impl FnOnce() + Send + 's
     languages
 }
 
-#[cfg(feature = "kweb")]
 static OWN: std::sync::OnceLock<Converted> = std::sync::OnceLock::new();
 
 /// Dictionaries made from Hunspell's. Each has the time of the one it was made from, by which
 /// it is known to be of that one. (Not a later one: a package's files are as old as the
 /// package, so an update can be older than what was made before it.)
-#[cfg(feature = "kweb")]
 struct Converted {
     converter: PathBuf,
     folder: PathBuf,
@@ -62,13 +56,12 @@ struct Converted {
     tried: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
-#[cfg(feature = "kweb")]
 impl Converted {
     /// With the converter that the AppImage has, if this is one.
     fn here() -> Option<Self> {
         // (`usr/bin/kite`, or the loader in `usr/glibc` on a system with an older glibc.)
         let converter = std::env::current_exe().ok()?.parent()?.parent()?.join("libexec/qwebengine_convert_dict");
-        let folder = crate::containers::cache_root()?.join("dictionaries");
+        let folder = kite_core::paths::cache_dir()?.join("dictionaries");
         if !converter.is_file() {
             return None;
         }
@@ -150,7 +143,6 @@ impl Converted {
 /// can be made so.) `IGNORE`, in the Arabic, Hungarian and Ukrainian ones, names accents and
 /// the like that people mostly leave out: a word written with them is then taken for a wrong
 /// one. And between the parts of a `REP` it knows a space only, where the Bengali one has tabs.
-#[cfg(feature = "kweb")]
 fn for_the_converter(affixes: &[u8]) -> Vec<u8> {
     let mut kept = Vec::with_capacity(affixes.len());
     for line in affixes.split_inclusive(|byte| *byte == b'\n').filter(|line| !line.starts_with(b"IGNORE")) {
@@ -161,13 +153,12 @@ fn for_the_converter(affixes: &[u8]) -> Vec<u8> {
 }
 
 /// When a Hunspell dictionary was last changed: the later of its two files.
-#[cfg(feature = "kweb")]
 fn changed(source: &Path) -> Option<std::time::SystemTime> {
     let time = |file: &Path| std::fs::metadata(file).and_then(|file| file.modified()).ok();
     time(source).max(time(&source.with_extension("aff")))
 }
 
-#[cfg(all(test, feature = "kweb"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;

@@ -1,24 +1,16 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import QtQuick.Window
 import org.kde.kirigami as Kirigami
 import org.kde.kite
 
 // Unlocks the encrypted password store.
-Window {
+QuestionWindow {
     id: dlg
     property var callbacks: []
     property string error: ""
-    width: Kirigami.Units.gridUnit * 22
-    height: layout.implicitHeight + Kirigami.Units.gridUnit * 2
-    // (No smaller than what is in it: its buttons were cut off.)
-    minimumWidth: Kirigami.Units.gridUnit * 22
-    minimumHeight: layout.implicitHeight + Kirigami.Units.gridUnit * 2
+    units: 22
     title: "Unlock Passwords"
-    flags: Qt.Dialog
-    modality: Qt.ApplicationModal
-    color: Kirigami.Theme.backgroundColor
 
     function ask(cb) {
         if (!Passwords.locked) { cb(true); return }
@@ -30,7 +22,7 @@ Window {
         }
         if (visible) return
         error = ""; field.text = ""
-        visible = true; raise(); requestActivate(); field.forceActiveFocus()
+        comeUp(); field.forceActiveFocus()
     }
     function finish(ok) {
         const cbs = callbacks; callbacks = []; visible = false; field.text = ""
@@ -54,20 +46,16 @@ Window {
         }
     }
 
-    ColumnLayout {
-        id: layout
-        anchors { fill: parent; margins: Kirigami.Units.gridUnit }
-        RowLayout {
-            Kirigami.Icon { source: "dialog-password"; Layout.preferredWidth: Kirigami.Units.iconSizes.large; Layout.preferredHeight: Layout.preferredWidth }
-            QQC2.Label { text: "Enter your master password to use saved logins."; wrapMode: Text.Wrap; Layout.fillWidth: true }
-        }
-        Kirigami.PasswordField { id: field; Layout.fillWidth: true; onAccepted: dlg.tryUnlock() }
-        QQC2.Label { visible: dlg.error !== ""; text: dlg.error; color: Kirigami.Theme.negativeTextColor }
-        RowLayout {
-            Layout.alignment: Qt.AlignRight
-            QQC2.BusyIndicator { id: busy; running: false; visible: running; Layout.preferredHeight: Kirigami.Units.iconSizes.medium }
-            QQC2.Button { text: "Cancel"; onClicked: dlg.finish(false) }
-            QQC2.Button { text: "Unlock"; highlighted: true; enabled: field.text !== ""; onClicked: dlg.tryUnlock() }
-        }
+    RowLayout {
+        Kirigami.Icon { source: "dialog-password"; Layout.preferredWidth: Kirigami.Units.iconSizes.large; Layout.preferredHeight: Layout.preferredWidth }
+        QQC2.Label { text: "Enter your master password to use saved logins."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+    }
+    Kirigami.PasswordField { id: field; Layout.fillWidth: true; onAccepted: dlg.tryUnlock() }
+    QQC2.Label { visible: dlg.error !== ""; text: dlg.error; color: Kirigami.Theme.negativeTextColor }
+    RowLayout {
+        Layout.alignment: Qt.AlignRight
+        QQC2.BusyIndicator { id: busy; running: false; visible: running; Layout.preferredHeight: Kirigami.Units.iconSizes.medium }
+        QQC2.Button { text: "Cancel"; onClicked: dlg.finish(false) }
+        QQC2.Button { text: "Unlock"; highlighted: true; enabled: field.text !== ""; onClicked: dlg.tryUnlock() }
     }
 }

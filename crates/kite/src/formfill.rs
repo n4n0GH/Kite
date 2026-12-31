@@ -197,7 +197,6 @@ impl qobject::FormFill {
         q(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()))
     }
 
-    /// `{kind: value}` for every kind the entry has a value for.
     /// The address with this number, for a page that may have it.
     fn picked(&self, page_url: &QString, id: i32) -> Option<Address> {
         if !eligible(&page_url.to_string()) || !self.enabled() {
@@ -218,6 +217,7 @@ impl qobject::FormFill {
         q(kite_core::fillfields::new_password(&password.to_string(), &plan.to_string()))
     }
 
+    /// `{kind: value}` for every kind the entry has a value for.
     fn fill_data(&self, page_url: &QString, id: i32) -> QString {
         match self.picked(page_url, id) {
             // (`origin`: the page it was asked for, which forms.js holds it to.)

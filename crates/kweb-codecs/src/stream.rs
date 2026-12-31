@@ -172,8 +172,9 @@ pub(crate) fn vp9_size(frame: &[u8]) -> Option<(u32, u32)> {
     Some((bits.read(16)? + 1, bits.read(16)? + 1))
 }
 
-/// AV1's sequence header, wherever in a chunk it is (its specification, 5.5).
-pub(crate) fn av1(chunk: &[u8]) -> Option<ColorSpace> {
+/// AV1's sequence header, wherever in a chunk it is (its specification, 5.5): the size of the
+/// largest pictures, and their colours, if it can be read so far.
+pub(crate) fn av1(chunk: &[u8]) -> Option<((u32, u32), Option<ColorSpace>)> {
     let mut rest = chunk;
     loop {
         let head = *rest.first()?;
@@ -198,7 +199,7 @@ pub(crate) fn av1(chunk: &[u8]) -> Option<ColorSpace> {
     }
 }
 
-fn av1_sequence(header: &[u8]) -> Option<ColorSpace> {
+fn av1_sequence(header: &[u8]) -> Option<((u32, u32), Option<ColorSpace>)> {
     let mut bits = Bits { data: header, at: 0 };
     let profile = bits.read(3)?;
     bits.skip(1)?;
@@ -239,7 +240,12 @@ fn av1_sequence(header: &[u8]) -> Option<ColorSpace> {
         }
     }
     let (across, down) = (bits.read(4)? + 1, bits.read(4)? + 1);
-    bits.skip(across + down)?;
+    let size = (bits.read(across)? + 1, bits.read(down)? + 1);
+    Some((size, av1_colours(bits, profile, reduced)))
+}
+
+/// The rest of it.
+fn av1_colours(mut bits: Bits<'_>, profile: u32, reduced: bool) -> Option<ColorSpace> {
     if !reduced && bits.flag()? {
         bits.skip(7)?;
     }
@@ -270,6 +276,13 @@ fn av1_sequence(header: &[u8]) -> Option<ColorSpace> {
     let (primaries, transfer, matrix) = if bits.flag()? { (bits.read(8)? as u8, bits.read(8)? as u8, bits.read(8)? as u8) } else { (2, 2, 2) };
     let full = (primaries, transfer, matrix) == (1, 13, 0) || bits.flag()?;
     Some(by_number(full, primaries, transfer, matrix))
+}
+
+/// The size of a VP8 key frame (RFC 6386, 9.1).
+pub(crate) fn vp8_size(frame: &[u8]) -> Option<(u32, u32)> {
+    let size = frame.get(6..10).filter(|_| frame[0] & 1 == 0)?;
+    let side = |low: u8, high: u8| u32::from(high & 0x3f) << 8 | u32::from(low);
+    Some((side(size[0], size[1]), side(size[2], size[3])))
 }
 
 /// The units of an H.264 stream with start codes.

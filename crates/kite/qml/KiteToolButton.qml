@@ -21,6 +21,9 @@ QQC2.ToolButton {
     // (Not read from icon.source: setting icon.color changes all of `icon`.)
     property bool picture: false
 
+    // (With only an icon, what its tooltip says is its name for screen readers.)
+    Accessible.name: text !== "" ? text : QQC2.ToolTip.text
+
     readonly property bool filled: down && enabled && !picture
     icon.color: filled ? inkFor(iconTint) : iconTint
 

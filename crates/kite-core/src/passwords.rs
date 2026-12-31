@@ -133,6 +133,26 @@ pub fn create_host(url: &str) -> String {
     }
 }
 
+/// The site of a login as typed in Settings ("https://Example.com/login", "example.com",
+/// "nas.local:8080"), as logins are kept by it. None for what names no site.
+pub fn typed_site(text: &str) -> Option<String> {
+    let text = text.trim();
+    let mut url = url::Url::parse(&if text.contains("://") { text.to_owned() } else { format!("https://{text}") }).ok()?;
+    if url.port() == Some(80) && !text.contains("://") {
+        url.set_port(None).ok()?;
+    }
+    url.host_str().filter(|h| !h.is_empty())?;
+    Some(create_host(url.as_str()))
+}
+
+/// Among a login's saved fields: it was typed into the browser's own sign-in dialog, over
+/// plain http.
+const TYPED_OVER_HTTP: &str = "kite-http-dialog=1";
+
+fn typed_over_http(data: &str) -> bool {
+    data.split('&').any(|pair| pair == TYPED_OVER_HTTP)
+}
+
 fn b64(v: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(v)
 }
@@ -238,11 +258,13 @@ impl PasswordStore {
         self.wallet = None;
     }
 
-    /// Use an opened wallet (KWallet backend). Opening is done by the caller,
-    /// off the UI thread, because KWallet may ask for the wallet password.
-    pub fn attach_wallet(&mut self, kw: crate::kwallet::KWallet) -> anyhow::Result<()> {
+    /// Use an opened wallet (KWallet backend) and what is in it (`KWallet::entries`). The
+    /// caller does both off the UI thread: KWallet may ask for the wallet password, and
+    /// reading them all takes a while.
+    pub fn attach_wallet(&mut self, kw: crate::kwallet::KWallet, entries: Vec<(String, std::collections::BTreeMap<String, String>)>) {
         let mut w = Wallet { kw, entries: vec![], next_id: 1 };
-        for (key, m) in w.kw.entries()? {
+        for (key, m) in entries {
+            let m = WalletMap(m);
             let g = |k: &str| m.get(k).cloned().unwrap_or_default();
             // Falkon also stores "exists" marker maps keyed by host; skip them.
             if g("host").is_empty() || g("password").is_empty() {
@@ -254,7 +276,6 @@ impl PasswordStore {
             w.entries.push((key, Entry { id, host: g("host"), username: g("username"), password: g("password"), data: g("data"), last_used }));
         }
         self.wallet = Some(w);
-        Ok(())
     }
 
     fn wallet(&self) -> anyhow::Result<&Wallet> {
@@ -397,6 +418,8 @@ impl PasswordStore {
         }
         tx.execute("DELETE FROM kite_passwords_encrypted", [])?;
         tx.execute("DELETE FROM kite_password_meta", [])?;
+        // (Chosen: not to be moved to KDE Wallet at the next start.)
+        Self::set_meta(&tx, "backend", "plain")?;
         tx.commit()?;
         self.key = None;
         Ok(())
@@ -526,7 +549,11 @@ impl PasswordStore {
             let w = self.wallet.as_mut().ok_or_else(|| anyhow::anyhow!("KWallet is not open"))?;
             if let Some((key, e)) = w.entries.iter_mut().find(|(_, x)| x.id == id) {
                 e.last_used = crate::util::now_ms();
-                w.kw.write(key, &wallet_map(e))?;
+                // (Writing brings an entry back that another program, or Kite with another
+                // profile, has removed since the wallet was read.)
+                if w.kw.has_entry(key)? {
+                    w.kw.write(key, &wallet_map(e))?;
+                }
             }
             return Ok(());
         }
@@ -539,8 +566,8 @@ impl PasswordStore {
         if self.backend(db) == Backend::KWallet {
             let w = self.wallet.as_mut().ok_or_else(|| anyhow::anyhow!("KWallet is not open"))?;
             if let Some(i) = w.entries.iter().position(|(_, x)| x.id == id) {
-                let (key, _) = w.entries.remove(i);
-                w.kw.remove(&key)?;
+                w.kw.remove(&w.entries[i].0)?;
+                w.entries.remove(i);
             }
             return Ok(());
         }
@@ -552,8 +579,9 @@ impl PasswordStore {
     pub fn remove_all(&mut self, db: &Connection) -> anyhow::Result<()> {
         if self.backend(db) == Backend::KWallet {
             let w = self.wallet.as_mut().ok_or_else(|| anyhow::anyhow!("KWallet is not open"))?;
-            for (key, _) in w.entries.drain(..) {
-                w.kw.remove(&key)?;
+            while let Some((key, _)) = w.entries.last() {
+                w.kw.remove(key)?;
+                w.entries.pop();
             }
             return Ok(());
         }
@@ -585,6 +613,14 @@ impl PasswordStore {
         Ok(v)
     }
 
+    /// Whose login at `url` has that password: a form to change it often names nobody.
+    pub fn whose(&self, db: &Connection, url: &str, password: &str) -> Option<String> {
+        if password.is_empty() || self.is_locked(db) {
+            return None;
+        }
+        self.entries_for(db, url).ok()?.into_iter().find(|e| e.password == password).map(|e| e.username)
+    }
+
     /// Falkon's AutoFill::saveForm logic.
     pub fn decide(&mut self, db: &Connection, url: &str, username: &str, password: &str, data: &str) -> anyhow::Result<Decision> {
         if password.is_empty() || Self::is_excepted(db, url) {
@@ -606,6 +642,58 @@ impl PasswordStore {
             }
         }
         Ok(Decision::Save(new))
+    }
+
+    /// The login to offer in the browser's own sign-in dialog. What is typed there crosses
+    /// the network as it is over plain http, to whoever answers for that name. So only one
+    /// that was typed there before is offered then, never the one of the site's form,
+    /// which was typed over https (or came with an import). Kite up to 1.1.17 didn't note
+    /// where: one that no form saved is offered to a router or the like, at home.
+    pub fn for_dialog(&self, db: &Connection, url: &str) -> anyhow::Result<Option<Entry>> {
+        let https = url.starts_with("https://");
+        let at_home = url::Url::parse(url).is_ok_and(|u| u.host_str().is_some_and(crate::privacy::is_local_host));
+        Ok(self.entries_for(db, url)?.into_iter().find(|e| https || typed_over_http(&e.data) || at_home && e.data.is_empty()))
+    }
+
+    /// Saves what was typed into that dialog. What a form saved with the login stays.
+    pub fn save_from_dialog(&mut self, db: &Connection, url: &str, username: &str, password: &str) -> anyhow::Result<()> {
+        if password.is_empty() || Self::is_excepted(db, url) {
+            return Ok(());
+        }
+        let known = self.entries_for(db, url)?.into_iter().find(|e| e.username == username);
+        let mut data = known.as_ref().map(|e| e.data.clone()).unwrap_or_default();
+        if !url.starts_with("https://") && !typed_over_http(&data) {
+            if !data.is_empty() && !data.ends_with('&') {
+                data.push('&');
+            }
+            data.push_str(TYPED_OVER_HTTP);
+        }
+        match known {
+            Some(e) if e.password == password && e.data == data => self.touch(db, e.id),
+            Some(e) => self.update(db, &Entry { password: password.into(), data, ..e }),
+            None => {
+                self.add(db, &Entry { host: create_host(url), username: username.into(), password: password.into(), data, ..Default::default() }).map(|_| ())
+            }
+        }
+    }
+
+    /// Changes a login as edited in Settings; what isn't given stays.
+    pub fn edit(&mut self, db: &Connection, id: i64, site: Option<&str>, username: Option<&str>, password: Option<&str>) -> anyhow::Result<()> {
+        let mut e = self.all(db)?.into_iter().find(|e| e.id == id).ok_or_else(|| anyhow::anyhow!("entry not found"))?;
+        if let Some(site) = site.filter(|site| *site != e.host) {
+            e.host = typed_site(site).ok_or_else(|| anyhow::anyhow!("\"{}\" isn't a site", site.trim()))?;
+        }
+        if let Some(username) = username {
+            e.data = crate::fillfields::with_username(&e.data, &e.username, username);
+            e.username = username.to_owned();
+        }
+        if let Some(password) = password {
+            if password.is_empty() {
+                anyhow::bail!("Site and password are required");
+            }
+            e.password = password.to_owned();
+        }
+        self.update(db, &e)
     }
 
     /// Commit a decision taken by `decide` once the user agreed.
@@ -829,6 +917,8 @@ mod tests {
         assert!(matches!(d, Decision::Update(ref e) if e.password == "new"));
         s.apply(&db, &d).unwrap();
         assert_eq!(s.entries_for(&db, "https://kde.org/").unwrap()[0].password, "new");
+        assert_eq!(s.whose(&db, "https://kde.org/account", "new").as_deref(), Some("ann"));
+        assert_eq!(s.whose(&db, "https://kde.org/account", "other"), None);
         let d = s.decide(&db, "https://kde.org/", "bob", "x", "").unwrap();
         assert!(matches!(d, Decision::Save(_)));
         s.apply(&db, &d).unwrap();
@@ -875,7 +965,72 @@ mod tests {
         s.unlock(&db, "master2").unwrap();
         s.remove_master_password(&mut db, "master2").unwrap();
         assert_eq!(s.backend(&db), Backend::Plain);
+        assert!(s.chosen(&db), "or the next start moves them to KDE Wallet");
         assert_eq!(s.all(&db).unwrap()[0].password, "secret-pw");
+    }
+
+    #[test]
+    fn sites_as_typed() {
+        let site = |text| typed_site(text);
+        assert_eq!(site(" https://Example.com/login?x ").as_deref(), Some("example.com"));
+        assert_eq!(site("Example.com/login").as_deref(), Some("example.com"));
+        assert_eq!(site("bücher.example").as_deref(), Some("xn--bcher-kva.example"));
+        assert_eq!(site("nas.local:8080").as_deref(), Some("nas.local:8080"));
+        assert_eq!(site("192.168.1.1:80").as_deref(), Some("192.168.1.1"));
+        assert_eq!(site("http://192.168.1.1:80/").as_deref(), Some("192.168.1.1"));
+        for nothing in ["", "  ", "https://", "two words"] {
+            assert_eq!(site(nothing), None, "{nothing:?}");
+        }
+    }
+
+    #[test]
+    fn editing_a_login() {
+        let db = db();
+        let mut s = PasswordStore::open(&db).unwrap();
+        let data = "mail=old%40a.test&pw=p&stay=1&";
+        let id =
+            s.add(&db, &Entry { host: "a.test".into(), username: "old@a.test".into(), password: "p".into(), data: data.into(), ..Default::default() }).unwrap();
+        s.edit(&db, id, Some("a.test"), Some("né w@a.test"), Some("p2")).unwrap();
+        let e = s.all(&db).unwrap().remove(0);
+        assert_eq!((e.host.as_str(), e.username.as_str(), e.password.as_str()), ("a.test", "né w@a.test", "p2"));
+        // (What is filled in goes by these first.)
+        assert_eq!(e.data, "mail=n%C3%A9%20w%40a.test&pw=p&stay=1&");
+        s.edit(&db, id, Some("https://B.test/x"), None, None).unwrap();
+        assert_eq!(s.entries_for(&db, "https://b.test/").unwrap().len(), 1);
+        assert!(s.edit(&db, id, Some(""), None, None).is_err());
+        assert!(s.edit(&db, id, None, None, Some("")).is_err());
+        assert!(s.edit(&db, 99, None, Some("x"), None).is_err());
+        assert_eq!(s.all(&db).unwrap()[0].password, "p2");
+    }
+
+    #[test]
+    fn the_sign_in_dialog() {
+        let db = db();
+        let mut s = PasswordStore::open(&db).unwrap();
+        let (http, https) = ("http://nas.test/", "https://nas.test/");
+        s.import(&db, "url,username,password\nhttps://nas.test/,ann,p\n").unwrap();
+        assert!(s.for_dialog(&db, http).unwrap().is_none(), "an imported one isn't offered over http");
+        assert_eq!(s.for_dialog(&db, https).unwrap().unwrap().password, "p");
+        // (But for a device at home, where no form saved it: Kite up to 1.1.17 didn't say.)
+        s.add(&db, &Entry { host: "192.168.1.1".into(), username: "admin".into(), password: "r".into(), ..Default::default() }).unwrap();
+        assert_eq!(s.for_dialog(&db, "http://192.168.1.1/").unwrap().unwrap().password, "r");
+        s.add(&db, &Entry { host: "fritz.box".into(), username: "f".into(), password: "f".into(), data: "u=f&p=f".into(), ..Default::default() }).unwrap();
+        assert!(s.for_dialog(&db, "http://fritz.box/").unwrap().is_none());
+        // Typed there once, it is; and what a form saved stays.
+        s.save_from_dialog(&db, http, "ann", "p").unwrap();
+        assert_eq!(s.for_dialog(&db, http).unwrap().unwrap().password, "p");
+        assert_eq!(s.all(&db).unwrap().len(), 3);
+        let form = Entry { host: "nas.test".into(), username: "bob".into(), password: "b".into(), data: "u=bob&p=b".into(), ..Default::default() };
+        s.add(&db, &form).unwrap();
+        s.save_from_dialog(&db, http, "bob", "b2").unwrap();
+        let bob = s.all(&db).unwrap().into_iter().find(|e| e.username == "bob").unwrap();
+        assert_eq!((bob.password.as_str(), bob.data.as_str()), ("b2", "u=bob&p=b&kite-http-dialog=1"));
+        // Over https nothing says it was typed over http.
+        s.save_from_dialog(&db, https, "eve", "e").unwrap();
+        assert_eq!(s.all(&db).unwrap().into_iter().find(|e| e.username == "eve").unwrap().data, "");
+        PasswordStore::add_exception(&db, https).unwrap();
+        s.save_from_dialog(&db, http, "new", "n").unwrap();
+        assert_eq!(s.all(&db).unwrap().len(), 5);
     }
 
     #[test]

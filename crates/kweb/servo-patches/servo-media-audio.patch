@@ -1241,6 +1241,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      pub fn set_eos_callback(&self, callback: SinkEosCallback) {
+@@ -366,6 +451,10 @@
+     }
+ 
+     fn resume(&self) -> Result<(), MediaInstanceError> {
++        // (kweb) Not one that the page has suspended itself.
++        if self.state() != ProcessingState::Running {
++            return Ok(());
++        }
+         let (tx, _) = mpsc::channel();
+         self.sender
+             .send(AudioRenderThreadMsg::Resume(tx))
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/convolver_node.rs b/servo-media-audio/convolver_node.rs
 --- a/servo-media-audio/convolver_node.rs
 +++ b/servo-media-audio/convolver_node.rs

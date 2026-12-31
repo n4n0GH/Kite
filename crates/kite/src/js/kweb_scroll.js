@@ -99,7 +99,7 @@
       if (scrolls(el) && large(el)) { scroller = el; return; }
     }
   }
-  let width = 'auto', colour = '';
+  let style = 'auto ';
   let restyled = true;
   let asked = false;
   function say() {
@@ -111,33 +111,16 @@
     // for the page's own bars is what its root element has. The colour of the handle
     // comes first of the two; a canvas turns whatever notation it is in into numbers.
     // (Looked at when the page loads or changes its size, not at every scroll.)
-    if (restyled) try {
-      restyled = false;
-      width = 'auto'; colour = '';
-      const style = getComputedStyle(document.documentElement);
-      width = style.scrollbarWidth || 'auto';
-      const colours = style.scrollbarColor || 'auto';
-      if (colours !== 'auto') {
-        const thumb = colours.match(/^(?:[a-z-]+\([^()]*(?:\([^()]*\)[^()]*)*\)|[^\s]+)/i);
-        if (thumb) {
-          const context = (canvas || (canvas = document.createElement('canvas'))).getContext('2d');
-          canvas.width = canvas.height = 1;
-          context.clearRect(0, 0, 1, 1);
-          context.fillStyle = thumb[0];
-          context.fillRect(0, 0, 1, 1);
-          colour = Array.from(context.getImageData(0, 0, 1, 1).data).join(',');
-        }
-      }
-    } catch (e) {}
+    if (restyled) { restyled = false; style = barStyle(document.documentElement); }
     let now;
     if (scroller) {
       const r = scroller.getBoundingClientRect();
       now = [Math.round(scroller.scrollLeft), Math.round(scroller.scrollTop), scroller.scrollWidth, scroller.scrollHeight,
-             scroller.clientWidth, scroller.clientHeight, width, colour,
+             scroller.clientWidth, scroller.clientHeight, style,
              Math.round(r.left + scroller.clientLeft), Math.round(r.top + scroller.clientTop), scroller.clientWidth, scroller.clientHeight].join(' ');
     } else {
       now = [Math.round(window.scrollX), Math.round(window.scrollY), page.scrollWidth, page.scrollHeight,
-             window.innerWidth, window.innerHeight, width, colour, 0, 0, window.innerWidth, window.innerHeight].join(' ');
+             window.innerWidth, window.innerHeight, style, 0, 0, window.innerWidth, window.innerHeight].join(' ');
     }
     if (now !== said) {
       said = now;

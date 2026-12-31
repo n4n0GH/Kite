@@ -17,10 +17,11 @@ ColumnLayout {
     // models; the plugin's own one is told when one is removed.)
     Translator {
         id: translator
-        onLanguages: (json, offline, error) => { root.languages = JSON.parse(json); root.listed = true }
+        onLanguages: (json, error) => { root.languages = JSON.parse(json); root.listed = true; root.error = error }
     }
     property var languages: []
     property bool listed: false
+    property string error: ""
     property var installed: []
     function refresh() { installed = JSON.parse(translator.installed()) }
     Component.onCompleted: { refresh(); translator.listLanguages() }
@@ -35,10 +36,11 @@ ColumnLayout {
             valueRole: "code"
             wheelEnabled: false
             enabled: root.listed
-            model: [{code: "", name: "Your desktop's language" + (root.listed ? " (" + translator.languageName(root.desktopTarget) + ")" : "")}].concat(root.languages)
+            model: [{code: "", name: "Your desktop's language" + (root.languages.length > 0 ? " (" + translator.languageName(root.desktopTarget) + ")" : "")}].concat(root.languages)
             onModelChanged: currentIndex = Math.max(0, indexOfValue(root.app.pluginSetting(root.plugin, "target")))
             onActivated: root.app.setPluginSetting(root.plugin, "target", currentValue)
         }
+        SettingsHint { visible: root.error !== ""; text: "Mozilla's list of languages couldn't be read: " + root.error }
         SettingsHint { text: "What the panel starts with; it can be changed there for each selection." }
         QQC2.CheckBox {
             Kirigami.FormData.label: "Downloads:"

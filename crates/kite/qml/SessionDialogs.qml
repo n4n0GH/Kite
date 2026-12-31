@@ -111,7 +111,7 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 0
-                            QQC2.Label { text: row.modelData.name; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                            QQC2.Label { text: row.modelData.name; textFormat: Text.PlainText; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
                             QQC2.Label { text: dialogs.describe(row.modelData); opacity: 0.7; font: Kirigami.Theme.smallFont; elide: Text.ElideRight; Layout.fillWidth: true }
                         }
                         QQC2.Button {

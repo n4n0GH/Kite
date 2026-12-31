@@ -270,9 +270,8 @@ impl GpuContext {
             let with_qt = self.handoff.as_ref().is_some_and(|handoff| handoff.is_with_qt(target.texture));
             if target.size != size && !with_qt {
                 delete_target(gl, &targets.remove(index), self.own_egl_context);
-                if self.current.get() == Some(index) {
-                    self.current.set(None);
-                }
+                // (Those after it move up.)
+                self.current.set(self.current.get().filter(|current| *current != index).map(|current| current - usize::from(current > index)));
                 continue;
             }
             index += 1;

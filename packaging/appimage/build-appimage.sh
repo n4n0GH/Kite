@@ -143,7 +143,9 @@ LINUXDEPLOY_PLUGIN_QT=${LINUXDEPLOY_PLUGIN_QT:-$(fetch "linuxdeploy-plugin-qt-$A
 # The AppImage runtime, fetched here rather than by appimagetool (whose own
 # download can hang).
 RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$ARCH
-export LDAI_RUNTIME_FILE=${LDAI_RUNTIME_FILE:-$(fetch "runtime-$ARCH" "$RUNTIME_URL")}
+# (Exported on a line of its own: `export X=$(…)` succeeds whatever becomes of the download.)
+LDAI_RUNTIME_FILE=${LDAI_RUNTIME_FILE:-$(fetch "runtime-$ARCH" "$RUNTIME_URL")}
+export LDAI_RUNTIME_FILE
 # linuxdeploy finds plugins named linuxdeploy-plugin-* next to itself or on PATH.
 ln -sf "$LINUXDEPLOY_PLUGIN_QT" "$TOOLS/linuxdeploy-plugin-qt"
 export PATH=$TOOLS:$PATH
@@ -443,9 +445,14 @@ fi
 packing=(--comp zstd --runtime-file "$LDAI_RUNTIME_FILE")
 for option in -Xcompression-level 22 -b 1M; do packing+=(--mksquashfs-opt "$option"); done
 [[ -z $LDAI_UPDATE_INFORMATION ]] || packing+=(--updateinformation "$LDAI_UPDATE_INFORMATION")
-rm -f "$OUTPUT" "$OUTPUT.zsync"
+rm -f "$OUTPUT" "$OUTPUT.zsync" "$DIST/$(basename "$OUTPUT").zsync"
 (cd "$WORK" && ARCH=$ARCH "$APPIMAGETOOL" "${packing[@]}" "$APPDIR" "$OUTPUT")
 rm -rf "$WORK/squashfs-root"
+# (The AppImage says of itself that it is updated through that file.)
+if [[ -n $LDAI_UPDATE_INFORMATION && ! -f $OUTPUT.zsync ]]; then
+    echo "no $(basename "$OUTPUT").zsync was made (is zsyncmake there?): updates to this AppImage would find nothing" >&2
+    exit 1
+fi
 
 mkdir -p "$DIST"
 mv -f "$OUTPUT" "$DIST/"

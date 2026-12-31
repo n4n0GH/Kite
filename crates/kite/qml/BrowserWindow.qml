@@ -4,7 +4,6 @@ import QtQuick.Layouts
 import QtQuick.Window
 import QtQuick.Dialogs
 import QtWebEngine
-import QtWebChannel
 import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "tabtree.js" as TabTree
@@ -76,8 +75,10 @@ QQC2.ApplicationWindow {
     // (In a tree, a tab brings its descendants along, wherever they go:
     // `treeRoots` keeps one from being moved twice.)
     function treeRoots(ids) { return treeEnabled ? TabTree.roots(treeRows(), ids) : ids }
+    // (Pinned tabs are in no group.)
     function newGroupFor(ids) {
-        const roots = treeRoots(ids)
+        const roots = treeRoots(ids).filter(id => { const i = indexOfTab(id); return i >= 0 && !tabModel.get(i).pinned })
+        if (!roots.length) return ""
         const gid = newGroup(roots[0])
         if (gid) for (const id of roots.slice(1)) addToGroup(id, gid)
         selectedTabs = []
@@ -403,13 +404,16 @@ QQC2.ApplicationWindow {
         if (pane === activePane || paneTab[pane] < 0) return
         setCurrentIndex(indexOfTab(paneTab[pane]))
     }
+    // As clicking at a place of the window does (in the scene's coordinates).
+    function activatePaneAt(x, y) { if (split) activatePane(rightContent.mapFromItem(null, x, y).x >= 0 ? 1 : 0) }
     // Move a tab to the other pane (starting split view, or ending it when
     // its pane is left empty).
     function moveToOtherPane(id) {
         const i = indexOfTab(id)
         if (i < 0) return
         const from = tabModel.get(i).pane, to = 1 - from
-        if (from === 0 && paneTabs(0).length === 1 && !split) return   // nothing would be left
+        const was = paneTabs(from)
+        if (from === 0 && was.length === 1 && !split) return   // nothing would be left
         // Groups and trees aren't split: the tab leaves them.
         removeFromGroup(id, true)
         detachFromTree(id)
@@ -417,7 +421,7 @@ QQC2.ApplicationWindow {
         countPane1()
         // The pane it left shows its next tab, or ends.
         const rest = paneTabs(from)
-        if (paneTab[from] === id) setPaneTab(from, rest.length ? rest[Math.min(rest.length - 1, Math.max(0, rest.indexOf(id)))] : -1)
+        if (paneTab[from] === id) setPaneTab(from, rest.length ? rest[Math.min(rest.length - 1, was.indexOf(id))] : -1)
         if (rest.length === 0) endSplitIfEmpty()
         setCurrentIndex(indexOfTab(id))
     }
@@ -506,14 +510,26 @@ QQC2.ApplicationWindow {
             activePane = 0
             if (currentTab) setCurrentIndex(indexOfTab(currentTab.tabId))
         } else {
-            openTab(app.newTabUrl(), {background: false, pane: 1}).focusLocationBar()
+            newTab({pane: 1})
         }
     }
     property var tabItems: ({})
-    property var lastActiveTabId: -1
     property string sidebar: ""            // "", "bookmarks", "history", "ext:<id>"
     readonly property string sidebarExtension: sidebar.startsWith("ext:") ? sidebar.substring(4) : ""
     readonly property bool showBookmarksBar: app.liveSettings["appearance.showBookmarksToolbar"]
+    // Full screen (F11, a page's own), and back to how the window was before: a maximized
+    // one is maximized again.
+    property int _beforeFullScreen: Window.Windowed
+    function goFullScreen() {
+        if (visibility === Window.FullScreen) return
+        _beforeFullScreen = visibility
+        showFullScreen()
+    }
+    function leaveFullScreen() {
+        if (visibility !== Window.FullScreen) return
+        if (_beforeFullScreen === Window.Maximized) showMaximized()
+        else showNormal()
+    }
     // A page's own fullscreen (a video's fullscreen button): the tab that
     // asked, and whether the window was fullscreen before (F11).
     property bool contentFullScreen: false
@@ -525,7 +541,7 @@ QQC2.ApplicationWindow {
         if (!contentFullScreen) wasFullScreen = visibility === Window.FullScreen
         fullScreenTab = tab
         contentFullScreen = true
-        showFullScreen()
+        goFullScreen()
         // Say who took the screen, and the way out: with Kite's own bars gone,
         // a page could otherwise draw a browser of its own.
         fullScreenNotice.site = Browser.hostOf(tab.url) || "This page"
@@ -540,7 +556,7 @@ QQC2.ApplicationWindow {
         contentFullScreen = false
         fullScreenTab = null
         if (!fromPage && t) t.view.fullScreenCancelled()
-        if (!wasFullScreen && visibility === Window.FullScreen) showNormal()
+        if (!wasFullScreen) leaveFullScreen()
     }
     onVisibilityChanged: if (contentFullScreen && visibility !== Window.FullScreen) exitContentFullScreen(false)
 
@@ -696,8 +712,7 @@ QQC2.ApplicationWindow {
             standardButtons: Kirigami.Dialog.NoButton
             function answer(apply) {
                 close()
-                const page = prefs && prefs.pageStack.currentItem
-                if (page) { if (apply) page.applyChanges(); else page.discardChanges() }
+                if (prefs) prefs.settleUnsaved(apply)
                 if (then) then()
             }
             customFooterActions: [
@@ -784,6 +799,12 @@ QQC2.ApplicationWindow {
         return idx
     }
 
+    // A new tab with the new tab page, to type an address into (`opts`: as openTab's).
+    function newTab(opts) {
+        const t = openTab(app.newTabUrl(), Object.assign({background: false}, opts || {}))
+        t.focusLocationBar()
+        return t
+    }
     function openTab(url, opts) {
         opts = opts || {}
         // (A popup window keeps to its one page: what opens from it is a tab of a browser window.)
@@ -793,7 +814,12 @@ QQC2.ApplicationWindow {
         const id = opts.tabId || app.nextTabId++
         let idx = opts.index !== undefined && opts.index >= 0 ? Math.min(opts.index, tabModel.count) : tabModel.count
         if (opts.index === undefined && opts.afterCurrent && app.setting("tabs.newTabAfterActive")) idx = currentIndex + 1
-        if (!opts.pinned) { let firstUnpinned = 0; while (firstUnpinned < tabModel.count && tabModel.get(firstUnpinned).pinned) ++firstUnpinned; idx = Math.max(idx, firstUnpinned) }
+        // Pinned tabs stay in front of the others. (A window being restored has its tabs where
+        // they were: a parent is known by its place.)
+        let firstUnpinned = 0
+        while (firstUnpinned < tabModel.count && tabModel.get(firstUnpinned).pinned) ++firstUnpinned
+        if (!opts.pinned) idx = Math.max(idx, firstUnpinned)
+        else if (!treeRestoring) idx = Math.min(idx, firstUnpinned)
         // A container tab ("privacy.containers"): its own cookies and storage.
         const container = !privateMode && opts.container && app.containersEnabled && app.containerInfo(opts.container) ? opts.container : ""
         // (Its QtWebEngine profile is made when one of its tabs needs QtWebEngine:
@@ -806,6 +832,11 @@ QQC2.ApplicationWindow {
         let group = opts.group || ""
         if (!group && opts.openerTabId !== undefined && opts.openerTabId >= 0 && idx > indexOfTab(opts.openerTabId) && indexOfTab(opts.openerTabId) >= 0
                 && (idx === indexOfTab(opts.openerTabId) + 1 || tabAt(idx - 1).openerTabId === opts.openerTabId) && paneOf(opts.openerTabId) === pane) group = groupOf(opts.openerTabId)
+        // Or that of the tabs it opens between, which are to stay next to each other. (One
+        // for the other pane can't be in it, and opens after it.)
+        const around = idx > 0 && idx < tabModel.count && tabModel.get(idx - 1).group === tabModel.get(idx).group ? tabModel.get(idx).group : ""
+        if (around && around !== group && tabModel.get(idx).pane !== pane) while (idx < tabModel.count && tabModel.get(idx).group === around) ++idx
+        else if (around && !group) group = around
         if (opts.pinned) group = ""
         // Its parent: its opener, if a link opened it (after the opener's other
         // descendants, in its group); else what the place it opens in calls for.
@@ -833,13 +864,33 @@ QQC2.ApplicationWindow {
         if (paneTab[pane] < 0 || opts.showInPane) setPaneTab(pane, id)
         const t = tabById(id)
         t.openerTabId = opts.openerTabId !== undefined ? opts.openerTabId : -1
+        t.pinned = !!opts.pinned
+        // (The engine chosen for it by hand.)
+        if (opts.engine) t.chooseEngine(opts.engine === "kweb")
         // (Before extensions hear of the tab: with the address and title it will have.)
         if (opts.lazy) { t.pendingUrl = url; t.restoreLook(opts.title || "", url) }
-        Extensions.browserEvent("tabCreated", JSON.stringify({tab: t.extInfo()}))
-        // (adoptedView: or it crashes at the pointer's next move once its opener is closed.)
-        if (opts.request) { t.openedByPage = true; opts.request.openIn(t.view); Browser.adoptedView(t.view.objectName) }
+        // (`tabId`: it comes from another window, and is the tab extensions know by that id.)
+        Extensions.browserEvent(opts.tabId ? "tabAttached" : "tabCreated", JSON.stringify({tab: t.extInfo()}))
+        t.soundMuted = !!opts.muted
+        // (What a page of QtWebEngine's opens is QtWebEngine's, in a view the tab may not have
+        // yet. adoptedView: or it crashes at the pointer's next move once its opener is closed.)
+        if (opts.request) {
+            const opener = tabById(t.openerTabId)
+            t.openedByPage = true
+            t.wantsKweb = !!opener && opener.wantsKweb
+            t.engineByHand = opener ? opener.engineByHand : ""
+            t.makeQtView()
+            opts.request.openIn(t.view)
+            Browser.adoptedView(t.view.objectName)
+        }
         // (A page kweb shows opened it: the tab takes the view kweb made for it.)
-        else if (opts.kwebAdopt) { t.openedByPage = true; t.wantsKweb = true; t.showWithKweb("", opts.kwebAdopt) }
+        else if (opts.kwebAdopt) {
+            const opener = tabById(t.openerTabId)
+            t.openedByPage = true
+            t.wantsKweb = true
+            t.engineByHand = opener ? opener.engineByHand : ""
+            t.showWithKweb("", opts.kwebAdopt)
+        }
         else if (url && !opts.lazy) t.load(url)
         if (!opts.background || tabModel.count === 1 || (paneTab[pane] === id && pane === activePane)) setCurrentIndex(idx)
         else if (idx <= currentIndex && tabModel.count > 1) currentIndex++
@@ -852,6 +903,7 @@ QQC2.ApplicationWindow {
     function restoreTab(saved, inWindow) {
         const parent = inWindow && saved.treeParent >= 0 && saved.treeParent < tabModel.count ? tabModel.get(saved.treeParent).tabId : -1
         const t = openTab(saved.url, {background: true, lazy: true, pinned: saved.pinned, title: saved.title, container: saved.container, pane: saved.pane === 1 ? 1 : 0, group: saved.group || "",
+                                      muted: saved.muted, engine: saved.engine,
                                       treeParent: parent, treeCollapsed: inWindow && !!saved.treeCollapsed, tabId: saved.tabId})
         if (saved.zoom > 0) t.view.zoomFactor = saved.zoom
         return t
@@ -869,6 +921,8 @@ QQC2.ApplicationWindow {
             return
         }
         if (t && !privateMode && !moved) Browser.pushClosedTab(JSON.stringify(t.saveState()))
+        // (The page that fills the screen goes: no other is to be left there without the bars.)
+        if (t && t === fullScreenTab) exitContentFullScreen(false)
         const id = tabModel.get(index).tabId
         const pane = tabModel.get(index).pane
         const wasCurrent = index === currentIndex
@@ -890,7 +944,8 @@ QQC2.ApplicationWindow {
         countPane1()
         dropEmptyGroups()
         if (selectedTabs.includes(id)) selectedTabs = selectedTabs.filter(x => x !== id)
-        Extensions.browserEvent("tabRemoved", JSON.stringify({tabId: id, windowId: windowId, windowClosing: false}))
+        if (moved) Extensions.browserEvent("tabDetached", JSON.stringify({tabId: id, windowId: windowId, oldPosition: index}))
+        else Extensions.browserEvent("tabRemoved", JSON.stringify({tabId: id, windowId: windowId, windowClosing: false}))
         tabClosed(id)
         if (tabModel.count === 0) {
             if (app.setting("tabs.closeWindowWithLastTab") || app.windows.length > 1 || popupType) { bw.close(); return }
@@ -992,7 +1047,8 @@ QQC2.ApplicationWindow {
         if (!currentTab) return
         currentTab.activated()
         if (currentTab.tabId !== prev) {
-            lastActiveTabId = prev
+            // (Another page than the one that asked for the full screen: see above.)
+            if (contentFullScreen && fullScreenTab !== currentTab) exitContentFullScreen(false)
             Extensions.browserEvent("tabActivated", JSON.stringify({tabId: currentTab.tabId, windowId: windowId, previousTabId: prev}))
             refreshToolbar()
         }
@@ -1054,8 +1110,13 @@ QQC2.ApplicationWindow {
         return null
     }
 
-    function closeOtherTabs(keepIndex) { for (let i = tabModel.count - 1; i >= 0; --i) if (i !== keepIndex && !tabModel.get(i).pinned) closeTab(i) }
-    function closeTabsToRight(index) { for (let i = tabModel.count - 1; i > index; --i) if (!tabModel.get(i).pinned) closeTab(i) }
+    // (In split view: of the tabs in the same pane, which is the bar it was asked in.)
+    function closeOthersFrom(first, keep) {
+        const pane = tabModel.get(keep).pane
+        for (let i = tabModel.count - 1; i >= first; --i) if (i !== keep && !tabModel.get(i).pinned && tabModel.get(i).pane === pane) closeTab(i)
+    }
+    function closeOtherTabs(keepIndex) { closeOthersFrom(0, keepIndex) }
+    function closeTabsToRight(index) { closeOthersFrom(index + 1, index) }
 
     function saveState() {
         const tabs = []
@@ -1086,7 +1147,8 @@ QQC2.ApplicationWindow {
     function toast(message, icon, ms) { toastLabel.text = message; toastIcon.source = icon; toastBox.opacity = 1; toastTimer.interval = ms || 4000; toastTimer.restart() }
     function downloadStarted(id) { _downloadsHere.push(id); downloadsNew = downloadsNew.concat([id]); if (downloadsButton) downloadsButton.pulse() }
 
-    function showSidebar(which) { sidebar = (sidebar === which ? "" : which) }
+    function showSidebar(which) { sidebar = which }
+    function toggleSidebar(which) { sidebar = (sidebar === which ? "" : which) }
 
     // (`tab`: a page asking with window.print(), else the current one.)
     function printTab(tab) { app.printTab(tab || currentTab) }
@@ -1117,6 +1179,7 @@ QQC2.ApplicationWindow {
     // that doesn't answer in time (a page that hangs) is taken for a page.
     property int _saveAsked: 0
     property bool _saveAsks: false
+    property var _saveTab: null
     function saveFormatOf(i) {
         return i === 2 ? WebEngineDownloadRequest.MimeHtmlSaveFormat : i === 1 ? WebEngineDownloadRequest.SingleHtmlSaveFormat : WebEngineDownloadRequest.CompleteHtmlSaveFormat
     }
@@ -1124,6 +1187,7 @@ QQC2.ApplicationWindow {
         const t = currentTab
         if (!t) return
         _saveAsks = !!ask
+        _saveTab = t
         const n = ++_saveAsked
         saveAnswerTimer.restart()
         // (In a world of Kite's own: also where the page's scripts are off.)
@@ -1134,7 +1198,9 @@ QQC2.ApplicationWindow {
         if (n !== _saveAsked) return
         _saveAsked++
         saveAnswerTimer.stop()
-        if (!t || t !== currentTab) return
+        _saveTab = null
+        // (Closed meanwhile. Another tab may be shown by now: it is still this one's page.)
+        if (!t || !t.view) return
         type = String(type || "")
         if (!MediaFile.isPage(type)) { app.saveShownFile(t, type, _saveAsks); return }
         const format = app.saveAsFormat(privateMode)
@@ -1156,13 +1222,19 @@ QQC2.ApplicationWindow {
                 if (t && t.view) t.view.save(path, bw.saveFormatOf(kind))
             }})
     }
-    Timer { id: saveAnswerTimer; interval: 1000; onTriggered: bw.savePageOfType(bw._saveAsked, bw.currentTab, "") }
+    Timer { id: saveAnswerTimer; interval: 1000; onTriggered: bw.savePageOfType(bw._saveAsked, bw._saveTab, "") }
     function openFindBar() { findBar.open() }
     function toggleBookmarkFromMenu() { if (locationBar) locationBar.toggleBookmark() }
+    // A bookmark chosen, with the keys held then: in a new tab (Ctrl) or window (Shift).
+    function openBookmark(url, mods) {
+        if (mods & Qt.ControlModifier) openTab(url, {background: true, afterCurrent: true})
+        else if (mods & Qt.ShiftModifier) app.newWindow({urls: [url], privateMode: privateMode})
+        else if (currentTab) currentTab.load(url)
+    }
     // used by bookmark menus in the main menu
     property QtObject bookmarksOpener: QtObject {
         property var win: bw
-        function open(url, mods) { if (bw.currentTab) bw.currentTab.load(url) }
+        function open(url, mods) { bw.openBookmark(url, mods) }
     }
 
     function openPageActionPopup(action, anchor) { extPopup.show(action, anchor) }
@@ -1189,13 +1261,13 @@ QQC2.ApplicationWindow {
     function runAction(id) {
         const t = currentTab
         switch (id) {
-        case "newTab": openTab(app.newTabUrl(), {background: false}).focusLocationBar(); break
+        case "newTab": newTab(); break
         case "closeTab": closeTab(currentIndex); break
         case "reopenTab": reopenClosedTab(0); break
         case "nextTab": nextTab(1); break
         case "previousTab": nextTab(-1); break
         case "tabLast": setCurrentIndex(count - 1); break
-        case "muteTab": if (t) t.view.audioMuted = !t.view.audioMuted; break
+        case "muteTab": if (t) t.soundMuted = !t.soundMuted; break
         case "tabToOtherPane": if (t) moveToOtherPane(t.tabId); break
         case "tabSearch": toggleTabSearch(); break
         case "commandPalette": toggleCommandPalette(); break
@@ -1203,7 +1275,7 @@ QQC2.ApplicationWindow {
         case "manageSessions": manageSessions(); break
         case "newWindow": app.newWindow(); break
         case "newPrivateWindow": app.newWindow({privateMode: true}); break
-        case "fullScreen": visibility === Window.FullScreen ? showNormal() : showFullScreen(); break
+        case "fullScreen": visibility === Window.FullScreen ? leaveFullScreen() : goFullScreen(); break
         case "quit": app.quit(); break
         case "focusAddress": if (locationBar) locationBar.focusAndSelect(); break
         case "searchWeb": if (locationBar) locationBar.startSearch(); break
@@ -1229,8 +1301,8 @@ QQC2.ApplicationWindow {
         case "devTools": if (t) t.toggleDevTools(); break
         case "bookmarkPage": if (locationBar) locationBar.toggleBookmark(); break
         case "bookmarkAllTabs": bookmarkAllTabs(); break
-        case "bookmarksSidebar": showSidebar("bookmarks"); break
-        case "historySidebar": showSidebar("history"); break
+        case "bookmarksSidebar": toggleSidebar("bookmarks"); break
+        case "historySidebar": toggleSidebar("history"); break
         case "bookmarksLibrary": app.showLibrary("bookmarks"); break
         case "historyLibrary": app.showLibrary("history"); break
         case "clearHistory": app.showClearHistory(); break
@@ -1270,7 +1342,7 @@ QQC2.ApplicationWindow {
             onActivated: {
                 const tabId = bw.currentTab ? bw.currentTab.tabId : -1
                 if (modelData.name === "_execute_browser_action" || modelData.name === "_execute_action") bw.openExtensionPopup(modelData.ext)
-                else if (modelData.name === "_execute_sidebar_action") bw.showSidebar("ext:" + modelData.ext)
+                else if (modelData.name === "_execute_sidebar_action") bw.toggleSidebar("ext:" + modelData.ext)
                 else Extensions.command(modelData.ext, modelData.name, tabId)
             }
         }
@@ -1523,7 +1595,6 @@ QQC2.ApplicationWindow {
             // (Closed: what it held is let go, and given back to the system.)
             onShownChanged: if (shown === 0 && !wanted) bw.app.trimSoon()
             Sidebar {
-                id: sidebarPanel
                 // Whole, and at the page's edge, while the slot shows more or less of it.
                 width: sidebarSlot.shown < 1 ? sidebarSlot.savedWidth : parent.width
                 height: parent.height
@@ -1714,8 +1785,6 @@ QQC2.ApplicationWindow {
     signal gestureFinished()
     signal gestureCancelled()
 
-    // The window's part of plugins that are on. Sized zero: nothing here may
-    // cover the pages (a plugin puts up what it shows itself).
     // The current tab a spot to the left (-1) or right (1), by keyboard.
     function stepCurrentTab(step) {
         if (!currentTab) return
@@ -1841,18 +1910,20 @@ QQC2.ApplicationWindow {
     }
     // Tabs to a window of their own: the tab menu, or a tab dragged away from the
     // tab bar (`at`: where it was let go, in this window). A page's view can't change
-    // windows, so the new window opens their pages again, as a restored one does.
+    // windows, so the new window opens their pages again, as a restored one does. (They keep
+    // their ids, by which extensions know them: so they leave here before they come there.)
     function moveTabsToNewWindow(ids, at) {
         const {rows, tabs, groups} = leavingTabs(ids)
         if (!tabs.length || tabs.length >= tabModel.count) return null
+        tabs.forEach((t, i) => t.tabId = rows[i].id)
         const current = Math.max(0, rows.findIndex(r => currentTab && r.id === currentTab.tabId))
         // This window's size, where the tab was let go; a maximized one's is the desktop's to give.
         const floating = visibility === Window.Windowed
         const geometry = floating ? [x + (at ? Math.round(at.x) - Kirigami.Units.gridUnit * 4 : Kirigami.Units.gridUnit * 2), y + (at ? Math.round(at.y) - Kirigami.Units.gridUnit : Kirigami.Units.gridUnit * 2), width, height] : undefined
         selectedTabs = []
-        const w = app.newWindow({privateMode: privateMode, tabs: tabs, geometry: geometry, saved: {current: current, paneCurrent: [current, -1], groups: groups}})
+        const opens = app, inPrivate = privateMode
         for (const r of rows.slice().reverse()) closeTab(indexOfTab(r.id), true)
-        return w
+        return opens.newWindow({privateMode: inPrivate, tabs: tabs, geometry: geometry, saved: {current: current, paneCurrent: [current, -1], groups: groups}})
     }
 
     // One tab to another open window, to this place in it (-1: the end); not into its groups.
@@ -1862,7 +1933,8 @@ QQC2.ApplicationWindow {
         const saved = Object.assign(tabById(id).saveState(), {pane: 0, group: "", treeParent: -1, treeCollapsed: false, tabId: id})
         closeTab(indexOfTab(id), true)
         const t = win.restoreTab(saved, false)
-        if (index >= 0 && index < t.index) win.moveTab(t.index, index)
+        const at = win.indexOfTab(id)
+        if (index >= 0 && index < at) win.moveTab(at, win.clampToSection(at, index))
         return t
     }
 
@@ -1911,7 +1983,7 @@ QQC2.ApplicationWindow {
             onTriggered: {
                 const members = bw.groupTabs(groupMenu.gid)
                 const last = bw.indexOfTab(members[members.length - 1])
-                bw.openTab(bw.app.newTabUrl(), {background: false, index: last + 1, pane: bw.paneOf(members[0]), group: groupMenu.gid}).focusLocationBar()
+                bw.newTab({index: last + 1, pane: bw.paneOf(members[0]), group: groupMenu.gid})
             }
         }
         // (A property: a Menu declared inside a Menu is always added to it.)

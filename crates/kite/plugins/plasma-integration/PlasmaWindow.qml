@@ -11,6 +11,7 @@ Item {
     property var plugin
 
     function setting(key) { return !!app.pluginSetting(plugin, key) }
+    property bool devicesOn: setting("kdeConnect")
     // This window's tabs the desktop has been told about: tab → {frame: its document}, by the
     // name the frame gave itself. What the desktop asks of it goes there (WebTab.runInDocument).
     property var told: ({})
@@ -73,7 +74,14 @@ Item {
                 tab.runInDocument((root.told[c.tab] || {})[c.frame], "globalThis.__kitePlasma && __kitePlasma.command(" + JSON.stringify(c.frame) + ", " + JSON.stringify(c.cmd) + ", " + Number(c.value) + ")")
             }
         }
+        function onPlasmaShared(device, url, error) {
+            const to = root.sending[device + " " + url]
+            if (!to) return
+            delete root.sending[device + " " + url]
+            root.win.toast(error ? "Couldn't send it to " + to + ": " + error : "Sent to " + to, error ? "dialog-warning" : "kdeconnect")
+        }
         function onSettingChanged(key) {
+            if (key === "plugins." + root.plugin.id + ".kdeConnect") root.devicesOn = root.setting("kdeConnect")
             if ((key.endsWith(".mediaControls") || key.endsWith(".privateWindows")) && key.startsWith("plugins." + root.plugin.id + ".") && !root.reportsAllowed()) root.forgetAll()
         }
     }
@@ -82,7 +90,7 @@ Item {
     Timer {
         interval: 30000
         repeat: true
-        running: root.setting("kdeConnect")
+        running: root.devicesOn
         triggeredOnStart: true
         onTriggered: Browser.plasmaRefreshDevices()
     }
@@ -133,6 +141,8 @@ Item {
     function contextItems(info) {
         return shareItems(info).concat(deviceItems(info))
     }
+    // What this window sends to devices: device and address → the device's name.
+    property var sending: ({})
     function deviceItems(info) {
         if (!setting("kdeConnect")) return []
         const devices = JSON.parse(Browser.plasmaDevices())
@@ -146,8 +156,8 @@ Item {
             title: s.title,
             iconName: "kdeconnect",
             children: devices.map(d => ({title: d.name, iconName: d.icon, run: () => {
+                root.sending[d.id + " " + s.url] = d.name
                 Browser.plasmaShare(d.id, s.url)
-                root.win.toast("Sent to " + d.name, "kdeconnect")
             }})),
         }))
     }

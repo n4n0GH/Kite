@@ -100,7 +100,9 @@ async fn read(connection: &Connection) -> anyhow::Result<Groups> {
 /// they have read by its name.
 fn write(groups: &Groups, serial: u32) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(groups.contains_key("Colors:View"), "the settings portal has no colors");
-    let path = crate::paths::base_dir()?.join(format!("{FILE_PREFIX}{}-{serial}{FILE_SUFFIX}", std::process::id()));
+    // (In this Kite's own folder: process ids are the same small numbers in every sandbox. KWin
+    // reads it too, for the titlebars, from outside.)
+    let path = crate::util::desktop_temp_dir()?.join(format!("{FILE_PREFIX}{serial}{FILE_SUFFIX}"));
     crate::util::write_atomic(&path, scheme_text(groups).as_bytes())?;
     Ok(path)
 }
@@ -112,7 +114,7 @@ pub fn watch(changed: impl Fn(&std::path::Path) + Send + 'static) {
         return;
     }
     let run = async move || -> anyhow::Result<()> {
-        // What an earlier Kite left behind.
+        // What an earlier Kite left behind. (Until 1.1.17 they were in the data folder.)
         for old in files() {
             let _ = std::fs::remove_file(old);
         }

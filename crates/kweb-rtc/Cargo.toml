@@ -14,7 +14,6 @@ kweb-capture = { path = "../kweb-capture" }
 kweb-mse = { path = "../kweb-mse" }
 gstreamer = "0.25"
 gstreamer-app = "0.25"
-gstreamer-audio = "0.25"
 gstreamer-video = "0.25"
 if-addrs = "0.16"
 libc = "0.2"

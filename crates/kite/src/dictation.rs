@@ -39,10 +39,8 @@ fn has(model: &Model) -> Here {
 }
 
 /// What kweb asks about the models.
-#[cfg(feature = "kweb")]
 struct Known;
 
-#[cfg(feature = "kweb")]
 impl kweb::dictation::Models for Known {
     fn for_language(&self, language: &str) -> Option<kweb::dictation::Choice> {
         let (model, language) = models::for_language(language)?;
@@ -58,7 +56,6 @@ impl kweb::dictation::Models for Known {
 }
 
 /// As the engine starts.
-#[cfg(feature = "kweb")]
 pub fn tell_engine() {
     kweb::dictation::set_models(Arc::new(Known));
     std::thread::spawn(|| Store::of_kite().map(|store| store.tidy()));
@@ -66,14 +63,11 @@ pub fn tell_engine() {
 
 /// Whether this computer can do it: "", or why not.
 fn cannot() -> &'static str {
-    #[cfg(feature = "kweb")]
-    return match kweb::dictation::supported() {
+    match kweb::dictation::supported() {
         Ok(()) => "",
         Err(kweb::dictation::Unsupported::Processor) => "processor",
         Err(kweb::dictation::Unsupported::NotBuilt) => "build",
-    };
-    #[cfg(not(feature = "kweb"))]
-    "build"
+    }
 }
 
 /// What the windows show: whether it can be done here (`cannot`: "", "processor" for one that is
@@ -107,12 +101,13 @@ pub fn state() -> Value {
 /// the page goes on.
 pub fn allow(id: u64, wanted: &[String], changed: impl Fn() + Clone + Send + 'static) {
     let models: Vec<_> = wanted.iter().filter_map(|id| models::model(id)).collect();
-    lock(&WAITING).push(Waits { id, models: models.iter().map(|model| model.id).collect() });
-    for model in models {
+    for model in &models {
         if has(model) != Here::Yes {
             download(model.id, changed.clone());
         }
     }
+    // (Only now: a model whose download hasn't begun counts as called off.)
+    lock(&WAITING).push(Waits { id, models: models.iter().map(|model| model.id).collect() });
     tell_waiting();
 }
 
@@ -135,7 +130,6 @@ enum Outcome {
 
 #[allow(unused_variables)]
 fn tell(id: u64, outcome: Outcome) {
-    #[cfg(feature = "kweb")]
     kweb::dictation::answer(
         id,
         match outcome {

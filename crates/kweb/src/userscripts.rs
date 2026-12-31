@@ -19,6 +19,7 @@ pub(crate) struct Applies {
 
 enum Pattern {
     All,
+    Nothing,
     /// Scheme ("*": http or https), host ("*", "*.x.org" or a host), path glob.
     Parts(String, String, String),
 }
@@ -54,7 +55,8 @@ impl Applies {
                 None => continue,
             };
             match key {
-                "@match" => applies.patterns.extend(Pattern::parse(value)),
+                // (One that can't be read is for no page; left out, it would be for all.)
+                "@match" => applies.patterns.push(Pattern::parse(value).unwrap_or(Pattern::Nothing)),
                 "@include" => applies.includes.push(value.to_owned()),
                 "@exclude" => applies.excludes.push(value.to_owned()),
                 _ => {}
@@ -88,7 +90,7 @@ impl Pattern {
 
     fn matches(&self, url: &Url) -> bool {
         let Pattern::Parts(scheme, host, path) = self else {
-            return true;
+            return matches!(self, Pattern::All);
         };
         let scheme_fits = match scheme.as_str() {
             "*" => matches!(url.scheme(), "http" | "https"),

@@ -339,3 +339,65 @@ fn a_telephones_keys() {
     a.peer.close();
     b.peer.close();
 }
+
+/// An offer of one side's and the other's answer.
+fn agree(a: &mut Side, b: &mut Side, restart: bool) -> (String, String) {
+    let offer = a.peer.negotiator.create_offer(restart);
+    a.peer.set_local(Type::Offer, &offer).unwrap();
+    b.peer.set_remote(Type::Offer, &offer).unwrap();
+    let answer = b.peer.negotiator.create_answer().unwrap();
+    b.peer.set_local(Type::Answer, &answer).unwrap();
+    a.peer.set_remote(Type::Answer, &answer).unwrap();
+    (offer, answer)
+}
+
+fn secret(description: &str) -> &str {
+    description.lines().find_map(|line| line.strip_prefix("a=ice-ufrag:")).unwrap()
+}
+
+#[test]
+fn channels_that_close() {
+    let (mut a, mut b) = (Side::new(), Side::new());
+    let channel = |label: &str, negotiated| Channel { label: label.into(), ordered: true, negotiated, ..Default::default() };
+    let files = a.peer.open_channel(channel("files", None));
+    // Closed before there is a connection, and its number given to another.
+    let early = a.peer.open_channel(channel("early", Some(7)));
+    a.peer.close_channel(early);
+    let late = a.peer.open_channel(channel("late", Some(7)));
+    b.peer.open_channel(channel("late", Some(7)));
+    let first = agree(&mut a, &mut b, false);
+    // Closed while it is being opened.
+    let never = a.peer.open_channel(channel("never", None));
+    a.peer.close_channel(never);
+    let has = |s: &Side, what: &str| s.seen.iter().any(|n| n.contains(what));
+    let opens = |id: u32| format!("ChannelOpen {{ id: {id}, ");
+    until(&mut a, &mut b, "channels", |a, b| has(a, &opens(files)) && has(a, &opens(late)) && has(b, "label: \"files\""));
+    assert!(!has(&a, &opens(never)) && !has(&a, &opens(early)) && !has(&a, "theirs: Some"), "{:?}", a.seen);
+
+    // All that was sent before it was closed comes: more than the line takes at once.
+    for n in 0..40u8 {
+        a.peer.send(files, true, vec![n; 200_000]);
+    }
+    a.peer.send(files, true, vec![1; 1 << 20]);
+    a.peer.close_channel(files);
+    until(&mut a, &mut b, "the end of a channel", |a, b| has(a, &format!("ChannelClosed({files})")) && has(b, "ChannelClosed"));
+    let sizes: Vec<usize> = b.said.iter().map(|(.., data)| data.len()).collect();
+    assert_eq!(sizes, [vec![200_000; 40], vec![1 << 20]].concat());
+
+    // Over again: both have other secrets, and what goes over it still does.
+    let begun = a.seen.len();
+    a.peer.negotiator.restart_ice();
+    let second = agree(&mut a, &mut b, false);
+    assert!(secret(&first.0) != secret(&second.0) && secret(&first.1) != secret(&second.1));
+    a.peer.send(late, false, b"still there".to_vec());
+    until(&mut a, &mut b, "a message after it", |a, b| {
+        b.said.len() == 42 && a.seen[begun..].iter().any(|n| n.contains("Connected") || n.contains("Completed"))
+    });
+    // An offer that never was set changes nothing.
+    b.peer.negotiator.create_offer(true);
+    let third = agree(&mut a, &mut b, false);
+    assert_eq!((secret(&second.0), secret(&second.1)), (secret(&third.0), secret(&third.1)));
+    a.peer.send(late, false, b"and still".to_vec());
+    until(&mut a, &mut b, "a message after that", |_, b| b.said.len() == 43);
+    assert!(!has(&a, "SecurityFailed") && !has(&b, "SecurityFailed") && !has(&a, "Ice(Failed)"), "{:?} {:?}", a.seen, b.seen);
+}

@@ -11,13 +11,12 @@ Item {
     property var plugin
 
     // The languages there are models for, [{code, name}] sorted by name; asked for
-    // when first needed. `offline`: from the copy kept last time.
+    // when first needed.
     property var languages: []
-    property bool offline: false
     property string languagesError: ""
     property bool languagesLoading: false
     function ensureLanguages() {
-        if (languagesLoading || (languages.length > 0 && !offline)) return
+        if (languagesLoading || languages.length > 0) return
         languagesLoading = true
         languagesError = ""
         translator.listLanguages()
@@ -57,10 +56,9 @@ Item {
 
     Translator {
         id: translator
-        onLanguages: (json, offline, error) => {
+        onLanguages: (json, error) => {
             root.languagesLoading = false
             root.languages = JSON.parse(json)
-            root.offline = offline
             root.languagesError = error
         }
         onPrepared: (src, trg, bytes, error) => {

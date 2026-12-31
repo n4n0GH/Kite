@@ -9,7 +9,6 @@
 //!   plus a thin C++ layer for QtWebEngine hooks (cpp/).
 //! * qml/: the user interface (Kirigami / QtQuick, QtWebEngine views).
 
-#[cfg(feature = "kweb")]
 mod access;
 mod browser;
 mod containers;
@@ -20,15 +19,12 @@ mod errorreport;
 mod extensions;
 mod ffi;
 mod formfill;
-#[cfg(feature = "kweb")]
 mod kweb_requests;
-#[cfg(feature = "kweb")]
 mod kwebview;
 mod native_hosts;
 mod pagesave;
 mod passwords;
 mod postscreen;
-#[cfg(feature = "kweb")]
 mod push;
 mod rpc;
 mod sealed;
@@ -70,6 +66,52 @@ pub fn own_executable() -> Option<std::path::PathBuf> {
     Some(exe)
 }
 
+/// What Kite sets for its own QtWebEngine, as it was when Kite was started.
+static GIVEN: std::sync::OnceLock<Vec<(&str, Option<std::ffi::OsString>)>> = std::sync::OnceLock::new();
+
+fn remember_what_was_given() {
+    let _ = GIVEN.set(["QTWEBENGINE_CHROMIUM_FLAGS", "QTWEBENGINE_DICTIONARIES_PATH"].map(|name| (name, std::env::var_os(name))).into());
+}
+
+/// A command that starts another Kite, with the environment this one was given. What this
+/// one set for itself isn't the user's word: the other would take this profile's proxy, and
+/// a child's limits, for flags given to it.
+pub fn another_kite(arguments: &[&str]) -> Option<std::process::Command> {
+    let mut start = std::process::Command::new(own_executable()?);
+    start.args(arguments);
+    for (name, value) in GIVEN.get().into_iter().flatten() {
+        match value {
+            Some(value) => start.env(name, value),
+            None => start.env_remove(name),
+        };
+    }
+    Some(start)
+}
+
+/// Starts a program that goes on by itself. (Waited for, or it stays as a zombie.)
+pub fn let_run(mut start: std::process::Command) {
+    match start.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => log::warn!("{} can't be started: {e}", start.get_program().to_string_lossy()),
+    }
+}
+
+/// A file named on the command line, `folder` being where Kite was started: its path, for
+/// something without a scheme that is the name of a file there. (Else "page.html" would be
+/// a site, or searched for. And Kite works in the home folder from then on, or it goes to
+/// one that is running.)
+fn file_named(what: &str, folder: Option<&std::path::Path>) -> Option<String> {
+    if what.is_empty() || what.contains("://") {
+        return None;
+    }
+    let path = folder?.join(what);
+    let plain = path.exists() && !(what.split_once(':').is_some_and(|(scheme, _)| matches!(scheme, "http" | "https" | "about" | "kite" | "file")));
+    // (`..` and `.` out of it, links as they are.)
+    plain.then(|| url::Url::from_file_path(std::path::absolute(&path).unwrap_or(path)).ok()).flatten().map(|url| url.to_string())
+}
+
 /// The profile picker's own process: the chosen profile goes to stdout, or
 /// with --open, is started.
 fn pick_profile(args: &[String], open: bool) -> ! {
@@ -93,8 +135,8 @@ fn named_profile(name: &str) -> String {
 /// name comes a pass, if the parent password was given in the picker.
 fn ask_for_profile() -> Option<(String, Option<String>)> {
     let default = || Some((named_profile(kite_core::profiles::DEFAULT), None));
-    let Some(exe) = own_executable() else { return default() };
-    match std::process::Command::new(exe).arg("--pick-profile").stderr(std::process::Stdio::inherit()).output() {
+    let Some(mut start) = another_kite(&["--pick-profile"]) else { return default() };
+    match start.stderr(std::process::Stdio::inherit()).output() {
         Ok(out) if out.status.success() => {
             let out = String::from_utf8_lossy(&out.stdout);
             let mut lines = out.lines();
@@ -150,7 +192,7 @@ fn parental_gate(profile: Option<&str>, pass: Option<String>, integrity: kite_co
         if changed {
             ask.push("--parental-changed");
         }
-        let asked = own_executable().and_then(|exe| std::process::Command::new(exe).args(ask).status().ok());
+        let asked = another_kite(&ask).and_then(|mut start| start.status().ok());
         if !asked.is_some_and(|s| s.success()) {
             std::process::exit(0);
         }
@@ -287,12 +329,12 @@ fn main() {
     tune_allocator();
     no_huge_pages();
     // (A process for a site's pages, which kweb starts with this same program.)
-    #[cfg(feature = "kweb")]
     kweb::page_process::be_one_if_asked(crash::start_in_page_process);
     crash::init_logging();
-    #[cfg(feature = "kweb")]
     push::keep_messages_if_asked();
     kite_core::portable::see_the_desktop();
+    remember_what_was_given();
+    let started_in = std::env::current_dir().ok();
     work_in_home();
     let mut profile = kite_core::profiles::DEFAULT.to_owned();
     let mut chosen = false;
@@ -303,8 +345,9 @@ fn main() {
     let mut private = false;
     let mut factory = false;
     let mut urls = vec![];
-    let mut qt_args: Vec<String> = vec![std::env::args().next().unwrap_or_else(|| "kite".into())];
-    let mut it = std::env::args().skip(1);
+    // (Not `args`, which ends Kite for a file's name that isn't UTF-8.)
+    let mut it = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
+    let mut qt_args: Vec<String> = vec![it.next().unwrap_or_else(|| "kite".into())];
     while let Some(a) = it.next() {
         match a.as_str() {
             // Everything after "--" is an address or a file, even if it starts
@@ -343,6 +386,11 @@ fn main() {
             // Pass Qt / Chromium options through.
             s if s.starts_with('-') => qt_args.push(a.clone()),
             _ => urls.push(a.clone()),
+        }
+    }
+    for what in &mut urls {
+        if let Some(file) = file_named(what, started_in.as_deref()) {
+            *what = file;
         }
     }
     // (Without --profile it's the default one; `--profile default` says that too.)
@@ -396,7 +444,7 @@ fn main() {
         }
     }
     if !joins {
-        parental_gate((!private).then_some(profile.as_str()), pass, integrity.unwrap_or_else(parental_check));
+        parental_gate((!private).then_some(profile.as_str()), pass.take(), integrity.take().unwrap_or_else(parental_check));
     }
     if factory {
         factory_reset(&profile, private);
@@ -405,6 +453,10 @@ fn main() {
         let options = state::NO_PLUGINS.load(std::sync::atomic::Ordering::Relaxed) || state::DEBUG.load(std::sync::atomic::Ordering::Relaxed);
         let instance = claim_profile(&profile, &urls, qt_args.len() > 1 || options);
         *state::INSTANCE.lock().unwrap_or_else(|e| e.into_inner()) = instance;
+        // (The Kite that was open has ended meanwhile: this one opens the profile after all.)
+        if joins {
+            parental_gate(Some(&profile), pass, integrity.unwrap_or_else(parental_check));
+        }
     }
     crash::start(&profile, private);
     if let Err(e) = state::init(&profile, urls, private) {
@@ -453,6 +505,7 @@ fn main() {
         }
         flags.extend(route.chromium_flags());
         kite_core::net::set_route(route);
+        kite_core::net::follow_desktop(ffi::system_proxy);
         // A child's profile with safe search: the search engines' names lead to the
         // addresses they keep for safe search that can't be switched off.
         if state::app().parental.restrictions().is_some_and(|r| r.safe_search) {
@@ -486,6 +539,7 @@ fn main() {
     // Qt keeps them), and `version` is a NUL-terminated static.
     let code = unsafe { kite_bootstrap((argv.len() - 1) as c_int, argv.as_mut_ptr(), version) };
     sealed::save_all(true);
+    containers::clear_if_asked();
     crash::clean_exit();
     if private {
         let _ = std::fs::remove_dir_all(state::app().shared.profile.root());
@@ -572,6 +626,32 @@ fn factory_reset(profile: &str, private: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_file_named_on_the_command_line_is_found_where_kite_was_started() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a page.html"), "x").unwrap();
+        std::fs::write(dir.path().join("about:blank"), "x").unwrap();
+        let named = |what: &str| super::file_named(what, Some(dir.path()));
+        let url = url::Url::from_file_path(dir.path().join("a page.html")).unwrap().to_string();
+        assert_eq!(named("a page.html"), Some(url.clone()));
+        assert_eq!(named("./a page.html"), Some(url.clone()));
+        assert_eq!(named(dir.path().join("a page.html").to_str().unwrap()), Some(url));
+        for other in ["", "kde.org", "https://kde.org/", "other.html", "about:blank", "kite:start", "localhost:8080"] {
+            assert_eq!(named(other), None, "{other}");
+        }
+        assert_eq!(super::file_named("a page.html", None), None);
+    }
+
+    #[test]
+    fn another_kite_gets_the_environment_this_one_was_given() {
+        super::remember_what_was_given();
+        std::env::set_var("QTWEBENGINE_DICTIONARIES_PATH", "/set/by/kite");
+        let start = super::another_kite(&["--profile", "x"]).unwrap();
+        let given = start.get_envs().find(|(name, _)| *name == "QTWEBENGINE_DICTIONARIES_PATH").unwrap();
+        assert_ne!(given.1, Some(std::ffi::OsStr::new("/set/by/kite")));
+        std::env::remove_var("QTWEBENGINE_DICTIONARIES_PATH");
+    }
+
     #[test]
     fn a_proxy_from_the_settings_adds_no_switch_of_its_own() {
         use kite_core::net::Route;

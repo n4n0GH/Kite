@@ -11,7 +11,9 @@ use crate::{Said, Speaker, Tell, Utterance, Voice};
 
 static VOICES: Question<(), Vec<Voice>> = Question::with_slow("the voices", |()| {
     let (tell, told) = channel::<()>();
-    let known = crate::voices(move || drop(tell.send(())));
+    let known = crate::voices(move || {
+        let _ = tell.send(());
+    });
     let known = known.or_else(|| {
         let _ = told.recv_timeout(Duration::from_secs(30));
         crate::voices(|| {})

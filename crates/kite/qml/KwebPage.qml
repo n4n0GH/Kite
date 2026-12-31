@@ -72,9 +72,10 @@ KwebView {
     }
     Loader {
         active: page.tooltipShown !== ""
-        sourceComponent: QQC2.ToolTip {
+        sourceComponent: PageToolTip {
             parent: page
             visible: true
+            delay: 0  // (tooltipWait has waited)
             timeout: 10000
             onVisibleChanged: if (!visible) page.tooltipShown = ""
             text: page.tooltipShown
@@ -95,16 +96,24 @@ KwebView {
         for (let i = 1; i < usable.length; ++i) wt.window.openTab(usable[i], {background: true})
     }
 
-    // Sound playing in the page or a frame of it, and text typed into a form and not
-    // sent, as the page's documents say (js/kweb_keep.js): what unloading the tab would
-    // lose (WebTab.keepLoadedReason), and the tab's sound mark. By document: the page
-    // itself ("") and each frame's address; a new page starts anew. `speakers`: the documents
-    // that speak (speechSynthesis), which the engine says itself.
-    property var keeps: ({})
-    property var speakers: ({})
-    readonly property bool recentlyAudible: Object.keys(keeps).some(k => keeps[k][0] === "a") || Object.keys(speakers).length > 0
-    readonly property bool typedText: Object.keys(keeps).some(k => keeps[k][1] === "d")
-    onRecentlyAudibleChanged: if (wt && wt.window) wt.window.setTabProperty(wt.tabId, "audible", recentlyAudible)
+    // What unloading the tab would lose (WebTab.keepLoadedReason), by the documents of the page
+    // it is in: sound and speech, which the engine says itself (view_sound.rs; also the tab's
+    // sound mark), and text typed into a form and not sent (js/kweb_keep.js).
+    property var sounding: ({})
+    property var typedIn: ({})
+    readonly property bool recentlyAudible: Object.keys(sounding).length > 0
+    readonly property bool typedText: Object.keys(typedIn).length > 0
+    function noted(of, document, is) {
+        const next = Object.assign({}, of)
+        if (is) next[document] = true
+        else delete next[document]
+        return next
+    }
+    onRecentlyAudibleChanged: {
+        if (!wt || !wt.window) return
+        wt.window.setTabProperty(wt.tabId, "audible", recentlyAudible)
+        wt.sendUpdate({audible: recentlyAudible})
+    }
     onTypedTextChanged: if (wt) wt.formDirty = typedText
 
     // ---- what a WebEngineView has and kweb doesn't yet ----
@@ -112,9 +121,9 @@ KwebView {
     audioMuted: wt.soundMuted
     tabId: wt.tabId
     onAudioMutedChanged: if (wt) wt.soundMuted = audioMuted
-    // (For what is fetched beside the page, such as Page Info's media: Kite's own profile.)
-    // (Null until QtWebEngine is started: Main.qml saveMedia makes it then.)
-    readonly property var profile: wt.app.profile
+    // (QtWebEngine's, for what is fetched beside the page: null until that is started, see
+    // Main.profileFor.)
+    readonly property var profile: wt.window.privateMode ? wt.app.privateProfile : (wt.app.containerProfiles[wt.container] || wt.app.profile)
     readonly property var history: ({backItems: null, forwardItems: null})
     function notYet(what) { wt.window.toast("kweb can't " + what + " yet. Switch this tab to QtWebEngine for it (Ctrl+Shift+P, “engine”).", "dialog-information") }
     // The page as a frame of QtWebEngine's reads, for what asks the page's frames
@@ -282,7 +291,8 @@ KwebView {
         const u = page.url.toString()
         if (path === "") { saveUrl(u, "", false); return }
         if (format === WebEngineDownloadRequest.SingleHtmlSaveFormat) {
-            _saveTo[u] = path
+            // (For a minute: a later download of that address is one like any other.)
+            _saveTo[u] = {path: path, until: Date.now() + 60000}
             saveUrl(u, "", false)
             return
         }
@@ -559,7 +569,12 @@ KwebView {
     // closed or sent elsewhere meanwhile, and a tab behind shows its dialog once looked at.
     property var _dialog: null
     readonly property bool dialogOpen: _dialog !== null
-    onPdfPrintingFinished: (path, ok) => wt.app.pdfFinished(wt, path, ok)
+    // (`print(); close()`: the page closes itself while its paper is still written.)
+    property bool _closeOncePrinted: false
+    onPdfPrintingFinished: (path, ok) => {
+        wt.app.pdfFinished(wt, path, ok)
+        if (_closeOncePrinted) windowCloseRequested()
+    }
     onDialogRequested: request => {
         // window.print(): Kite's print dialog (Main.qml), which answers the page.
         if (request.kind === "print") {
@@ -809,7 +824,10 @@ KwebView {
         if (host !== wt.lastHost) {
             wt.lastHost = host
             wt.applySiteSettings()
+            wt.leftForMidi(u)
         }
+        // (A same-document navigation, perhaps, as for QtWebEngine's pages.)
+        if (!loading && /^(https?|file):/i.test(u)) Qt.callLater(wt.sameDocumentNavigated, page, u, wt.loadsStarted)
         // (No script runs in an empty page or Kite's own, to say that it has no video.)
         if (!/^(https?|file|ftp):/i.test(u)) { _videos = {}; _videosOf = ""; wt.hasVideo = false }
         wt.sendUpdate({url: u})
@@ -821,17 +839,21 @@ KwebView {
         wt.sendUpdate({title: title})
         if (!loading) Browser.updateTitle(url.toString(), title, wt.window.privateMode)
     }
-    onIconChanged: wt.window.setTabProperty(wt.tabId, "icon", icon.toString())
+    onIconChanged: {
+        const s = icon.toString()
+        wt.window.setTabProperty(wt.tabId, "icon", s)
+        if (/^(https?|data):/.test(s)) wt.sendUpdate({favIconUrl: s})
+    }
     // Extensions hear of a navigation when the page is asked for, as for QtWebEngine's
     // pages: what one has ready for the site (uBlock Origin's scriptlets) is then there
-    // before the page's first script. Again as the page comes, if that has another address
-    // (the server sent it on), or where nothing was asked for (Back to a page kept whole).
+    // before the page's first script. Again as the page comes: a script that one puts into it
+    // on `onCommitted` still went to the page before, the first time. (`navigatingUrl` is
+    // empty by then, and with it `_toldNavigation`.)
     property string _toldNavigation: ""
     function tellNavigation(u) {
         if (u === _toldNavigation) return
         _toldNavigation = u
-        wt.navEvent("onBeforeNavigate", {url: u, parentFrameId: -1})
-        wt.navEvent("onCommitted", {url: u, transitionType: "link", transitionQualifiers: []})
+        wt.pageCommitted(u)
     }
     onNavigatingUrlChanged: if (wt && navigatingUrl.toString() !== "") tellNavigation(navigatingUrl.toString()); else _toldNavigation = ""
     onLoadStarted: u => {
@@ -840,28 +862,16 @@ KwebView {
         boxScrolled = null
         tellNavigation(u.toString())
         _toldNavigation = ""
-        // (What the page before asked for is nobody's any more.)
-        if (wt.pendingPermissions.some(p => p.wakeLock || p.siteAnswer)) wt.pendingPermissions = wt.pendingPermissions.filter(p => !p.wakeLock && !p.siteAnswer)
+        wt.pageStarted(u.toString())
         wt.widevineFor = null
-        wt.loadsStarted++
-        wt.loadStartedAt = Date.now()
-        wt.crashed = false
-        wt.loadError = null
-        wt.askingHttp = null
         if (wt.certError && wt.certError.kweb) wt.certError = null
         wt.certPassedOver = /^https:/i.test(u.toString()) && Browser.kwebCertificatePassedOver(Browser.hostOf(u.toString()))
-        wt.readerAvailable = false
         wt.window.setTabProperty(wt.tabId, "icon", Browser.cachedFavicon(u.toString()))
+        wt.pageCame()
         wt.sendUpdate({status: "loading", url: u.toString()})
     }
-    onLoadFinished: u => {
-        wt.navEvent("onDOMContentLoaded", {url: u.toString()})
-        wt.navEvent("onCompleted", {url: u.toString()})
-        Browser.recordVisit(u.toString(), title, wt.window.privateMode)
-        wt.sendUpdate({status: "complete"})
-        wt.focusPageAfterLoad()
-        wt.window.pageLoaded(wt)
-    }
+    // (`failed`: what is there is the engine's page for a load that failed, `onLoadFailed`.)
+    onLoadFinished: (u, failed) => { if (!failed) wt.pageFinished(u.toString(), title) }
     onLinkHovered: hoveredUrl => wt.hoveredLink = hoveredUrl.toString()
     // (An address for another program: asked about, as for QtWebEngine's tabs; unless a site
     // was allowed to open links of its kind, mailto: say, which goes to that site.)
@@ -874,8 +884,8 @@ KwebView {
     // bar and kept with the site's settings, as for QtWebEngine's pages (WebTab.qml,
     // onRegisterProtocolHandlerRequested).
     onProtocolHandlerRequested: (scheme, url) => wt.askLinkHandler(scheme, url)
-    onCrashedChanged: if (crashed) { wt.crashInfo = {kweb: true, reason: crashReason, how: "", at: Date.now()}; wt.crashed = true; wt.app.videoWindowOver(wt) }
-    onContentLost: dropContexts()
+    onCrashedChanged: if (crashed) { wt.crashInfo = {kweb: true, reason: crashReason, how: "", at: Date.now()}; wt.crashed = true; wt.pageGone(); wt.app.videoWindowOver(wt) }
+    onContentLost: { dropContexts(); sounding = {}; typedIn = {} }
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
     // tab in the background, as with QtWebEngine; so does a link the user opened in a
     // new tab (a middle click or a Ctrl+click), unless Shift was held or the settings
@@ -891,7 +901,7 @@ KwebView {
         wt.window.openTab("", {kwebAdopt: token, container: wt.container, background: !wt.shownInPane || (userLink && !inFront && !newWindow && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
     }
     // (window.close(): the page has had its say.)
-    onWindowCloseRequested: wt.window.closeTab(wt.window.indexOfTab(wt.tabId), false, true)
+    onWindowCloseRequested: if (wt.app.preparesToPrint(wt)) _closeOncePrinted = true; else wt.window.closeTab(wt.window.indexOfTab(wt.tabId), false, true)
     // A page load Kite sends to a page of its own (a warning about a dangerous site): the
     // tab shows it, with QtWebEngine as Kite's pages are.
     onDiverted: url => Qt.callLater(() => wt.load(url))
@@ -968,6 +978,7 @@ KwebView {
     // Any other load that failed for the network's reasons: the start-up screen says what
     // is known of it (PostScreen.qml), over the engine's own page for it.
     onLoadFailed: (url, certificate, reason, waitedMs, fingerprint, overridable) => {
+        wt.pageFailed(url, reason)
         const secure = url.replace(/^http:/, "https:")
         const instead = !certificate && Post.httpMayHelp(reason, 0) ? Browser.insteadOfHttps(secure) : ""
         if (instead) wt.goInstead(instead)
@@ -982,11 +993,11 @@ KwebView {
             url: info.url, mimeType: info.mime, suggestedFileName: info.name, totalBytes: info.total})
         // The page's own file, to a place already chosen (Save Page As, "HTML only").
         const to = d ? _saveTo[info.url] : undefined
-        if (to) {
-            delete _saveTo[info.url]
-            const at = to.lastIndexOf("/")
-            d.downloadDirectory = to.substring(0, at)
-            d.downloadFileName = to.substring(at + 1)
+        delete _saveTo[info.url]
+        if (to && Date.now() < to.until) {
+            const at = to.path.lastIndexOf("/")
+            d.downloadDirectory = to.path.substring(0, at)
+            d.downloadFileName = to.path.substring(at + 1)
             if (wt.window.privateMode) wt.app._privateDownloads.push(d)
             wt.app.startDownload(d)
             return
@@ -1001,7 +1012,7 @@ KwebView {
     onFullScreenRequested: on => {
         if (on && !wt.shownInPane) { exitFullScreen(); return }
         if (on) wt.window.enterContentFullScreen(wt)
-        else wt.window.exitContentFullScreen(true)
+        else if (wt.window.fullScreenTab === wt) wt.window.exitContentFullScreen(true)
     }
     // ---- Kite's scripts, plugins' and extensions' in the page (Main.installKwebScripts) ----
     // They run in worlds of their own (world 1: Kite's and the plugins', as in
@@ -1043,23 +1054,17 @@ KwebView {
             barColor = c.length === 4 && c.every(isFinite) && c[3] > 0 ? Qt.rgba(c[0] / 255, c[1] / 255, c[2] / 255, c[3] / 255) : null
             return
         }
-        // Sound and typed text of a document (js/kweb_keep.js).
-        if (level === "kite-keep") {
-            if (world !== 1 || !/^[a-][d-]$/.test(text)) return
-            // (The page's own document saying it anew is a new page: its frames are gone.)
-            const next = top ? {} : Object.assign({}, keeps)
-            next[top ? "" : url] = text
-            keeps = next
-            if (top) speakers = {}
+        // A document begins to be heard, or is silent again (view_sound.rs).
+        if (level === "kite-sound") {
+            if (world === 1 && /^[a-]$/.test(text)) sounding = noted(sounding, document, text === "a")
             return
         }
-        // A document begins to speak, or is silent again (speechsynthesis.rs).
-        if (level === "kite-speech") {
-            if (world !== 1 || !/^[a-]$/.test(text)) return
-            const next = Object.assign({}, speakers)
-            if (text === "a") next[top ? "" : url] = true
-            else delete next[top ? "" : url]
-            speakers = next
+        // Typed text of a document (js/kweb_keep.js).
+        if (level === "kite-keep") {
+            if (world !== 1 || !/^[nd-]$/.test(text)) return
+            if (text !== "n") typedIn = noted(typedIn, document, text === "d")
+            // (Another page: whatever the one before did not say the end of.)
+            else if (top) { sounding = {}; typedIn = {} }
             return
         }
         // A smaller box that scrolls, under the pointer or focused (js/kweb_scroll.js):
@@ -1120,6 +1125,8 @@ KwebView {
             // The content blocker asking which generic rules apply (js/adblock_content.js).
             const said = text.substring(wt.app.frameSecret.length)
             if (said.startsWith("ab:")) wt.adblockFound(said.substring(3), document)
+            // (js/context_menu.js: the last right click again, past the page.)
+            else if (said === "cm:") { if (wt.visible) Browser.replayContextClick() }
             // (Kite's other frame messages have nobody to hear them in a kweb page yet.)
             return
         }
@@ -1362,7 +1369,6 @@ KwebView {
         onMoved: to => page.scrollBoxTo(page.boxScrolled.x, to)
     }
     PageScrollBar {
-        id: boxHorizontalBar
         vertical: false
         z: 11
         visible: needed && page.boxScrolled !== null && y > 0 && y < page.height

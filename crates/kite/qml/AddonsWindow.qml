@@ -136,6 +136,7 @@ ManagerWindow {
                                     QQC2.Label { textFormat: Text.PlainText; text: card.modelData.broken ? card.modelData.error : (card.modelData.description || ""); wrapMode: Text.Wrap; Layout.fillWidth: true; maximumLineCount: card.expanded ? 20 : 2; elide: Text.ElideRight }
                                 }
                                 QQC2.Switch {
+                                    Accessible.name: card.modelData.name
                                     enabled: !card.modelData.broken && w.app.parentalSession.allows.extensions
                                     checked: card.modelData.enabled
                                     onToggled: Extensions.setEnabled(card.modelData.id, checked)
@@ -145,7 +146,11 @@ ManagerWindow {
                                     icon.name: "settings-configure"
                                     visible: !!card.modelData.optionsUrl
                                     enabled: card.modelData.enabled
-                                    onClicked: card.modelData.optionsInTab ? w.app.openUrl(card.modelData.optionsUrl, "tab") : w.app.optionsDialog.open(card.modelData.optionsUrl, card.modelData.name)
+                                    onClicked: {
+                                        if (card.modelData.optionsInTab) { w.app.openUrl(card.modelData.optionsUrl, "tab"); return }
+                                        w.app.ensureQt()
+                                        w.app.optionsDialog.open(card.modelData.optionsUrl, card.modelData.name)
+                                    }
                                     QQC2.ToolTip.text: "Options"; QQC2.ToolTip.visible: hovered
                                 }
                                 KiteToolButton { icon.name: card.expanded ? "arrow-up" : "arrow-down"; onClicked: card.toggleExpanded(); QQC2.ToolTip.text: "Details"; QQC2.ToolTip.visible: hovered }
@@ -174,7 +179,7 @@ ManagerWindow {
                                 }
                                 QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Author:"; text: card.modelData.author || "—"; visible: !card.modelData.broken }
                                 QQC2.Label { Kirigami.FormData.label: "ID:"; text: card.modelData.id; textFormat: Text.PlainText }
-                                QQC2.Label { Kirigami.FormData.label: "Manifest:"; text: "Version " + card.modelData.manifestVersion; visible: !card.modelData.broken }
+                                QQC2.Label { Kirigami.FormData.label: "Manifest:"; text: "Version " + card.modelData.manifestVersion; textFormat: Text.PlainText; visible: !card.modelData.broken }
                                 QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Source:"; text: card.modelData.source === "amo" ? "addons.mozilla.org" : card.modelData.source === "temporary" ? "Temporary (" + card.modelData.path + ")" : "File" }
                                 QQC2.Label { Kirigami.FormData.label: "Homepage:"; visible: /^https?:\/\//i.test(card.modelData.homepage || ""); text: "<a href=\"" + PlainText.escaped(card.modelData.homepage).replace(/"/g, "&quot;") + "\">" + PlainText.escaped(card.modelData.homepage) + "</a>"; onLinkActivated: l => w.app.openUrl(l, "tab") }
                                 QQC2.Label { Kirigami.FormData.label: "Extension page:"; visible: !!card.modelData.amoSlug; text: "<a href=\"https://addons.mozilla.org/firefox/addon/" + card.modelData.amoSlug + "/\">addons.mozilla.org</a>"; onLinkActivated: l => w.app.openUrl(l, "tab") }
@@ -225,14 +230,23 @@ ManagerWindow {
             property string error: ""
             property var installedIds: JSON.parse(Extensions.list()).map(e => e.id)
             property var detail: null
-            function run(p) { pageNo = p || 1; busy = true; error = ""; Extensions.searchAmo(query.text, pageNo, sort.model[sort.currentIndex].k) }
+            property var asked: ({})
+            function run(p) {
+                pageNo = p || 1; busy = true; error = ""
+                asked = {query: query.text, page: pageNo, sort: sort.model[sort.currentIndex].k}
+                Extensions.searchAmo(asked.query, asked.page, asked.sort)
+            }
             Component.onCompleted: run(1)
             Connections {
                 target: Extensions
                 function onAmoResults(json) {
                     const r = JSON.parse(json)
+                    // (Of a search before the last.)
+                    if (r.query !== bp.asked.query || r.page !== bp.asked.page || r.sort !== bp.asked.sort) return
                     bp.busy = false
                     bp.error = r.error || ""
+                    // (More that didn't come: what is there stays, and can be gone on from.)
+                    if (r.error && bp.pageNo > 1) { bp.pageNo--; return }
                     bp.results = bp.pageNo > 1 ? bp.results.concat(r.results) : r.results
                     bp.count = r.count || 0
                 }
@@ -283,13 +297,14 @@ ManagerWindow {
                             Layout.fillWidth: true
                             spacing: 2
                             RowLayout {
-                                Kirigami.Heading { level: 4; text: rc.modelData.name; elide: Text.ElideRight; Layout.fillWidth: true; Layout.maximumWidth: implicitWidth }
+                                Kirigami.Heading { level: 4; text: rc.modelData.name; textFormat: Text.PlainText; elide: Text.ElideRight; Layout.fillWidth: true; Layout.maximumWidth: implicitWidth }
                                 Kirigami.Icon { visible: rc.modelData.recommended; source: "emblem-favorite"; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth; QQC2.ToolTip.text: "Recommended by Mozilla"; QQC2.ToolTip.visible: hh.hovered; HoverHandler { id: hh } }
                                 Item { Layout.fillWidth: true }
                             }
-                            QQC2.Label { text: rc.modelData.summary; wrapMode: Text.Wrap; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight }
+                            QQC2.Label { text: rc.modelData.summary; textFormat: Text.PlainText; wrapMode: Text.Wrap; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight }
                             QQC2.Label {
                                 font: Kirigami.Theme.smallFont; opacity: 0.7
+                                textFormat: Text.PlainText
                                 text: (rc.modelData.author ? rc.modelData.author + "  ·  " : "") + "★ " + rc.modelData.rating.toFixed(1) + " (" + rc.modelData.rating_count + ")  ·  " + w.formatUsers(rc.modelData.users) + " users  ·  v" + rc.modelData.version
                             }
                         }
@@ -308,7 +323,7 @@ ManagerWindow {
                 footer: QQC2.Button {
                     visible: bp.results.length > 0 && bp.results.length < bp.count
                     width: parent ? parent.width : 0
-                    text: bp.busy ? "Loading…" : "Load More"
+                    text: bp.busy ? "Loading…" : bp.error ? "Couldn't load more (" + bp.error + "). Try Again" : "Load More"
                     enabled: !bp.busy
                     onClicked: bp.run(bp.pageNo + 1)
                 }
@@ -330,7 +345,7 @@ ManagerWindow {
                         wrapMode: Text.Wrap
                         textFormat: Text.StyledText
                         text: !bp.detail ? "" : bp.detail.error ? bp.detail.error
-                            : ("<p><b>" + bp.detail.summary + "</b></p>" + (bp.detail.description || "").replace(/\n/g, "<br>")
+                            : ("<p><b>" + PlainText.escaped(bp.detail.summary) + "</b></p>" + (bp.detail.description || "").replace(/\n/g, "<br>")
                                + "<p><b>Permissions:</b> " + (bp.detail.permissions.concat(bp.detail.host_permissions).join(", ") || "none") + "</p>"
                                + "<p>Version " + bp.detail.version + " · " + w.formatUsers(bp.detail.users) + " users · ★ " + bp.detail.rating.toFixed(1) + "</p>")
                         // (A link in text from the listing: to the web, wherever it says it leads.)

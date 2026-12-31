@@ -134,17 +134,6 @@ function lookup(map, line, column) {
     return {source: map.sources[s[1]], index: s[1], line: s[2] + 1, column: s[3] + 1, name: s.length >= 5 ? map.names[s[4]] : undefined}
 }
 
-// The address of a script's or style sheet's map, from its text (the last
-// "sourceMappingURL" comment) or its answer's SourceMap header; "" where it has none.
-function mapAddress(text, header) {
-    if (header) return String(header).trim()
-    const t = String(text || "")
-    const re = /(?:\/\/|\/\*)[#@][ \t]+sourceMappingURL=([^\s'"*]+)[ \t]*(?:\*\/)?[ \t]*$/gm
-    let m, last = ""
-    while ((m = re.exec(t)) !== null) last = m[1]
-    return last
-}
-
 // A stack's text with each frame ("name@address:line:column") that a map knows
 // followed by where it came from: "  → original.ts:12:5". `mapOf(address)` gives the
 // map of an address, or null.

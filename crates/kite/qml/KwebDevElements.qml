@@ -66,9 +66,22 @@ FocusScope {
     }
 
     onShownChanged: refresh()
+    // Whether it can be seen. While it can't, the page only notes what changes, and says it
+    // all once it can.
+    readonly property bool watching: shown && visible
+    onWatchingChanged: {
+        if (loadedToken === "" || loadedToken !== dev.docToken) return
+        dev.call("observe", [true, !watching], null)
+        if (watching && due) describe()
+    }
+    // How many editors are open in the side (a declaration's, a value's of the box): the
+    // styles aren't read anew under one, but once it is closed.
+    property int sideEditors: 0
+    property bool due: false
+    onSideEditorsChanged: if (sideEditors === 0 && due) again.restart()
     Connections {
         target: el.dev
-        function onGenerationChanged() { fontsView.clear(); el.refresh() }
+        function onGenerationChanged() { fontsView.clear(); htmlEditor.close(); el.loading = false; el.refresh() }
         function onSaid(m) { if (m.ev === "dom") el.changed(m) }
     }
     // Reads the tree when it is looked at and isn't this document's.
@@ -77,12 +90,17 @@ FocusScope {
         if (loadedToken !== "" && loadedToken === dev.docToken) return
         load()
     }
+    // (Which reading it is: an answer to one before is late.)
+    property int loads: 0
     function load() {
         loading = true
-        dev.call("observe", [true], null)
+        const mine = ++loads
+        dev.call("observe", [true, !watching], null)
         dev.call("root", [], r => {
+            if (mine !== loads) return
             if (!r) { loading = false; return }
             dev.call("children", [r.root.id], kids => {
+                if (mine !== loads) return
                 rows.clear()
                 selected = 0
                 info = null
@@ -197,11 +215,14 @@ FocusScope {
         computedStyle = null
         fontsView.info = null
         problem = ""
-        describe()
+        describe(true)
     }
-    function describe() {
+    // `now`: whatever is open in the side (another node was chosen).
+    function describe(now) {
         const nid = selected
         if (!nid) return
+        due = !now && (sideEditors > 0 || !watching)
+        if (due) return
         dev.call("detail", [nid], d => {
             if (selected !== nid) return
             // (Where the side was scrolled to stays.)
@@ -384,7 +405,13 @@ FocusScope {
             out.push({kind: "add", rid: rid})
         }
         section(0, "element|" + info.id, "element.style", "", [], info.inline || [])
-        for (const r of info.rules || []) section(r.rid, r.sel + "|" + r.href + "|" + r.within.join("|"), r.sel, r.src, r.within, r.decls)
+        // (Two rules that read alike, in one file: told apart by which of them it is.)
+        const alike = {}
+        for (const r of info.rules || []) {
+            const reads = r.sel + "|" + r.href + "|" + r.within.join("|")
+            alike[reads] = (alike[reads] || 0) + 1
+            section(r.rid, reads + "|" + alike[reads], r.sel, r.src, r.within, r.decls)
+        }
         if ((info.blocked || []).length > 0) out.push({kind: "note", text: "Not read (another site's style sheets, which the page may not look into): " + info.blocked.join(", ")})
         out.push({kind: "note", text: "The engine's own style sheet, what is inherited and rules for ::before and the like are not listed. Computed has what it all comes to."})
         return out
@@ -461,9 +488,11 @@ FocusScope {
     // Those in an attribute's value are links on its row (nodelinks.js): opened in a tab with
     // Ctrl+click or the middle button, or from the right button's menu. "kdt:" for one that may
     // be a picture, which a preview is shown of; "kdl:" for the rest, which nothing fetches.
+    // (A value is shortened at any place: half of a character there is none to encode.)
+    function whole(t) { return t.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, "\uFFFD") }
     function linkedValue(element, attribute, v, attrs) {
         return NodeLinks.parts(element, attribute, v, attrs).map(p =>
-            p.link ? "<a href=\"" + (p.link === "picture" ? "kdt:" : "kdl:") + encodeURIComponent(p.text) + "\">" + esc(p.text) + "</a>" : esc(p.text)).join("")
+            p.link ? "<a href=\"" + (p.link === "picture" ? "kdt:" : "kdl:") + encodeURIComponent(whole(p.text)) + "\">" + esc(p.text) + "</a>" : esc(p.text)).join("")
     }
     function addressOf(link) { return /^kd[tl]:/.test(link) ? decodeURIComponent(link.slice(4)) : "" }
     // As the page's own menu opens a link of the page, and no other addresses than that does
@@ -716,6 +745,8 @@ FocusScope {
         // The properties of the four sides, top, right, bottom, left.
         property var properties: []
         property int editing: -1
+        readonly property bool busy: editing >= 0
+        onBusyChanged: el.sideEditors += busy ? 1 : -1
         default property alias inner: slot.data
         readonly property real band: Kirigami.Units.gridUnit * 1.7
         function show(v) { return v === 0 ? "–" : el.dev.px(v) }
@@ -1094,6 +1125,8 @@ FocusScope {
                             TapHandler { acceptedButtons: Qt.RightButton; onTapped: el.styleMenu(decl.index) }
                             // Being rewritten: a declaration's value, or the line for a new one.
                             property bool editing: false
+                            onEditingChanged: el.sideEditors += editing ? 1 : -1
+                            Component.onDestruction: if (editing) el.sideEditors--
                                 Layout.fillWidth: true
                                 implicitHeight: kind === "note" ? note.implicitHeight + Kirigami.Units.largeSpacing : kind === "add" ? Math.round(treeMetrics.height) + 6 : Math.max(Math.round(treeMetrics.height) + 2, valueText.implicitHeight + 2)
                             // Above a rule: what it is inside of.
@@ -1341,6 +1374,8 @@ FocusScope {
                                 id: prop
                                 required property var modelData
                                 property bool editing: false
+                                onEditingChanged: el.sideEditors += editing ? 1 : -1
+                                Component.onDestruction: if (editing) el.sideEditors--
                                 TapHandler { acceptedButtons: Qt.RightButton; onTapped: el.computedMenu(prop.modelData) }
                                 Layout.fillWidth: true
                                 implicitHeight: Math.max(Math.round(treeMetrics.height) + 2, propValue.implicitHeight + 2)

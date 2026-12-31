@@ -1636,6 +1636,10 @@ kweb_source_buffer_remove (KwebSourceBuffer * self, GstClockTime start,
     GST_OBJECT_UNLOCK (self);
     return FALSE;
   }
+  /* (One that has ended goes on, as with an append: the page takes it for open.) */
+  if (is_ended_unlocked (self)) {
+    open_parent_unlocked (self);
+  }
 
   set_updating (self);
   schedule_event_unlocked (self, ON_UPDATE_START);
@@ -1714,9 +1718,7 @@ kweb_source_buffer_set_timestamp_offset (KwebSourceBuffer * self,
     goto error;
   }
   if (is_ended_unlocked (self)) {
-    KwebMediaSource *parent = get_media_source_unlocked (self);
-    kweb_media_source_open (parent);
-    gst_clear_object (&parent);
+    open_parent_unlocked (self);
   }
   TRACKS_LOCK (self);
   GHashTableIter iter;
@@ -2111,7 +2113,8 @@ track_feed_task (TrackFeedTask * feed)
       break;
     }
 
-    if (eos) {
+    /* (Frames that came or went meanwhile break the pass off: then there is another.) */
+    if (eos && fed_all) {
       GST_DEBUG_OBJECT (self, "%s: enqueued all %u samples", track_id,
           g_hash_table_size (acc.processed_samples));
       kweb_media_source_track_push_eos (track);

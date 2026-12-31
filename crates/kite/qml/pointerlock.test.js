@@ -118,6 +118,37 @@ test('the page letting go, and locking again without a click', async () => {
   assert.strictEqual(p.document.pointerLockElement, p.el);
 });
 
+test('asking again for a lock that is held', async () => {
+  const p = page();
+  const asked = p.el.requestPointerLock({ unadjustedMovement: true });
+  const [lock] = p.sent();
+  p.kite('answer', { id: lock.a.id, error: '' });
+  await asked;
+  // The same again, and for another element: held already.
+  await p.el.requestPointerLock({ unadjustedMovement: true });
+  assert.deepStrictEqual(p.events, ['pointerlockchange']);
+  const other = new p.Element(p.document);
+  await other.requestPointerLock({ unadjustedMovement: true });
+  assert.strictEqual(p.document.pointerLockElement, other);
+  assert.deepStrictEqual(p.events, ['pointerlockchange', 'pointerlockchange']);
+  assert.deepStrictEqual(p.sent(), []);
+  // Another option is Kite's to give; the lock is kept meanwhile.
+  const adjusted = other.requestPointerLock();
+  const [again] = p.sent();
+  assert.deepStrictEqual([again.m, again.a.unadjusted], ['lock', false]);
+  assert.strictEqual(p.document.pointerLockElement, other);
+  p.kite('answer', { id: again.a.id, error: '' });
+  await adjusted;
+  assert.strictEqual(p.document.pointerLockElement, other);
+  // One that fails takes the lock along.
+  const failing = other.requestPointerLock({ unadjustedMovement: true });
+  const [third] = p.sent();
+  p.kite('answer', { id: third.a.id, error: 'No.' });
+  p.kite('lost', {});
+  await assert.rejects(failing, { name: 'NotAllowedError' });
+  assert.strictEqual(p.document.pointerLockElement, null);
+});
+
 test("Kite's refusal reaches the page", async () => {
   const p = page();
   const asked = p.el.requestPointerLock();

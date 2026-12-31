@@ -78,11 +78,13 @@ if (w) w.excludeFromCapture = true;
 }
 
 fn run_script(source: &str, what: &str) -> anyhow::Result<()> {
-    // KWin reads the file. Only in the user's own runtime directory: a file
-    // others could replace in a shared one would run code in the window manager.
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| anyhow::anyhow!("no XDG_RUNTIME_DIR"))?;
-    let name = format!("kite-{what}-{}", std::process::id());
-    let file = std::path::Path::new(&dir).join(format!("{name}.js"));
+    // KWin reads the file: in a folder of the user's own that has the same place outside a
+    // Flatpak's sandbox. (A file others could replace would run code in the window manager.)
+    // A name for each script: KWin takes none twice, and two windows can come at once.
+    static SCRIPTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let number = SCRIPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("kite-{what}-{}-{number}", std::process::id());
+    let file = crate::util::desktop_temp_dir()?.join(format!("{name}.js"));
     std::fs::write(&file, source)?;
     let result = zbus::block_on(async {
         let conn = kite_bus::session().await?;
@@ -93,10 +95,11 @@ fn run_script(source: &str, what: &str) -> anyhow::Result<()> {
             .deserialize()?;
         anyhow::ensure!(id >= 0, "KWin refused the script");
         let path = format!("/Scripting/Script{id}");
-        conn.call_method(Some(SERVICE), path.as_str(), Some("org.kde.kwin.Script"), "run", &()).await?;
-        // It runs by itself; it's done long before this.
+        let ran = conn.call_method(Some(SERVICE), path.as_str(), Some("org.kde.kwin.Script"), "run", &()).await;
+        // It runs by itself; it's done long before this. (One that couldn't be run goes too.)
         std::thread::sleep(Duration::from_millis(500));
         conn.call_method(Some(SERVICE), "/Scripting", Some("org.kde.kwin.Scripting"), "unloadScript", &(name.as_str(),)).await?;
+        ran?;
         Ok(())
     });
     let _ = std::fs::remove_file(&file);

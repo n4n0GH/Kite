@@ -34,7 +34,7 @@ ManagerWindow {
     function pageComponent() { return section === "media" ? mediaPage : section === "permissions" ? permissionsPage : section === "security" ? securityPage : generalPage }
     pageStack.initialPage: pageComponent()
     // (Not for the page it's opened with, which comes before there is one to replace.)
-    onSectionChanged: if (pageStack.depth > 0) pageStack.replace(pageComponent())
+    onSectionChanged: { findProfile(); if (pageStack.depth > 0) pageStack.replace(pageComponent()) }
 
     globalDrawer: Kirigami.GlobalDrawer {
         modal: false
@@ -94,8 +94,8 @@ ManagerWindow {
     }
     function loadPermissions() { permissions = tab ? tab.sitePermissions() : [] }
 
-    Component.onCompleted: load()
-    onTabChanged: { if (!tab) close(); else load() }
+    Component.onCompleted: { findProfile(); load() }
+    onTabChanged: { findProfile(); if (!tab) close(); else load() }
     Connections {
         target: w.tab
         function onLoadingChanged() { if (!w.tab.loading) w.load() }
@@ -104,7 +104,14 @@ ManagerWindow {
     // (They may have been changed elsewhere meanwhile: the address bar's popup.)
     onActiveChanged: if (active) loadPermissions()
 
-    // ---- saving media: by the page's own profile (MediaSaver.qml) ----
+    // QtWebEngine's profile for what is fetched of the page: its own, or for kweb's the one of a
+    // tab like it (private, of the same container), which QtWebEngine is started for.
+    property var fetchedBy: null
+    function findProfile() { fetchedBy = tab && section === "media" ? app.profileFor(tab.window.privateMode, tab.container) : null }
+    // (That of the private windows ends with the last of them.)
+    Connections { target: w.app; function onPrivateOver() { if (w.fetchedBy === w.app.privateProfile) w.fetchedBy = null } }
+
+    // ---- saving media: by that profile (MediaSaver.qml) ----
     readonly property var saver: app ? app.mediaSaver : null
     readonly property var savableMedia: {
         const seen = new Set(), out = []
@@ -114,21 +121,20 @@ ManagerWindow {
     function saveOne(m) {
         const tab = w.tab
         app.askSaveAs({window: w, title: "Save Media", folder: app.setting("downloads.directory"), name: MediaFile.fileName(m.url, m.kind),
-            answered: path => { if (w.tab && w.tab === tab) w.app.saveMedia(tab.view.profile, [{url: m.url, path: path, unique: false}]) }})
+            answered: path => { if (w.tab && w.tab === tab && w.fetchedBy) w.app.saveMedia(w.fetchedBy, [{url: m.url, path: path, unique: false}]) }})
     }
     function saveAll() {
-        saveFolder.currentFolder = "file://" + app.setting("downloads.directory")
+        saveFolder.currentFolder = app.fileUrl(app.setting("downloads.directory"))
         saveFolder.open()
     }
-    function localPath(u) { return decodeURIComponent(u.toString().replace(/^file:\/\//, "")) }
     // (Each under its own name there, or one like it if that's taken.)
     FolderDialog {
         id: saveFolder
         title: "Save All Media To"
         onAccepted: {
-            if (!w.tab) return
-            const folder = w.localPath(selectedFolder).replace(/\/+$/, "")
-            w.app.saveMedia(w.tab.view.profile, w.savableMedia.map(m => ({url: m.url, path: folder + "/" + MediaFile.fileName(m.url, m.kind), unique: true})))
+            if (!w.tab || !w.fetchedBy) return
+            const folder = Browser.localPath(selectedFolder).replace(/\/+$/, "")
+            w.app.saveMedia(w.fetchedBy, w.savableMedia.map(m => ({url: m.url, path: folder + "/" + MediaFile.fileName(m.url, m.kind), unique: true})))
         }
     }
 
@@ -195,7 +201,9 @@ ManagerWindow {
         QQC2.ComboBox {
             model: row.modelData.choices || ["Ask", "Allow", "Block"]
             currentIndex: w.tab ? w.tab.permissionState(row.modelData) : 0
-            onActivated: i => { if (w.tab) w.tab.setPermissionState(row.modelData, i) }
+            Accessible.name: row.modelData.name
+            // (Read again after it: "Ask for All Again" goes by what is set.)
+            onActivated: i => { if (w.tab) { w.tab.setPermissionState(row.modelData, i); Qt.callLater(w.loadPermissions) } }
         }
     }
 
@@ -310,7 +318,6 @@ ManagerWindow {
                     visible: w.media.length > 0
                     Component.onCompleted: if (background) background.visible = true
                     ListView {
-                        id: mediaList
                         clip: true
                         model: w.media
                         currentIndex: w.mediaIndex
@@ -350,17 +357,17 @@ ManagerWindow {
                     Item { Layout.fillWidth: true }
                     QQC2.Label { text: (w.mediaIndex + 1) + " of " + w.media.length; opacity: 0.75 }
                 }
-                // The picture, as the page's own profile fetches it (from its
-                // cache, with its content blocker), in a page of Kite's making
-                // where nothing of the site's runs.
+                // The picture, as that profile fetches it (for QtWebEngine's pages from their
+                // own cache; with the content blocker), in a page of Kite's making where
+                // nothing of the site's runs.
                 Loader {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     visible: !!mediaBody.chosen
-                    active: w.section === "media" && mediaBody.shows && !!w.tab
+                    active: w.section === "media" && mediaBody.shows && !!w.fetchedBy
                     sourceComponent: WebEngineView {
                         id: preview
-                        profile: w.tab.view.profile
+                        profile: w.fetchedBy
                         settings.javascriptEnabled: false
                         settings.localContentCanAccessFileUrls: false
                         backgroundColor: Kirigami.Theme.backgroundColor

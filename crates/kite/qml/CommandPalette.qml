@@ -52,7 +52,7 @@ CommandBar {
             // (The current tab, or the tabs selected with it.)
             if (!win.privateMode && win.currentTab) out.push({prefix: "Sessions", title: "Send tab to " + name, icon: "document-send", detail: win.selectedTabs.length > 1 ? win.selectedTabs.length + " selected tabs" : "", run: () => win.sendTabsToSession(win.actionTabs(win.currentTab.tabId), name)})
         }
-        const here = Browser.currentProfile()
+        const here = Browser.profileName()
         for (const p of JSON.parse(Browser.profiles())) {
             if (p.name === here || p.inUse) continue
             const name = p.name

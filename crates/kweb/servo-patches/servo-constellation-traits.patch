@@ -717,7 +717,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// A log entry, with the top-level browsing context id and thread name
      LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
      /// Create a new top level browsing context.
-@@ -129,6 +136,17 @@
+@@ -80,6 +87,11 @@
+     /// specification's] concept of "system focus" and is distinct from the browsing
+     /// context or element that has focus within the WebView.
+     SetWebViewHasSystemFocus(WebViewId, bool),
++    /// (kweb) The keys that modify (as `keyboard_types::Modifiers` has them; the locks are not
++    /// among them) and the buttons of the mouse (as `MouseEvent.buttons`) that are held now. A
++    /// webview is not told of a key that goes up elsewhere, nor of a button whose release
++    /// another window got.
++    HeldNow { modifiers: u32, buttons: u16 },
+     /// Forward an input event to an appropriate ScriptTask.
+     ForwardInputEvent(WebViewId, InputEventAndId, Option<PaintHitTestResult>),
+     /// Request that the given pipeline refresh the cursor by doing a hit test at the most
+@@ -129,6 +141,17 @@
      SetNetworkOnlineState(bool),
      /// Stores the http cache to disk and sends a message back when it is done.
      StoreCacheToDisk(GenericSender<()>),

@@ -121,10 +121,6 @@ pub fn set_player_keys(player: u64, media_keys: Option<u64>) {
     STORE.1.notify_all();
 }
 
-pub fn player_keys(player: u64) -> Option<u64> {
-    store().players.get(&player).copied()
-}
-
 /// What to do when a decryptor of the player waits for a key (the page hears `waitingforkey`).
 pub fn on_waiting(player: u64, told: Box<dyn Fn() + Send + Sync>) {
     store().waiting.insert(player, told.into());
@@ -200,6 +196,6 @@ mod tests {
         assert_eq!(wait_for_owner(901, || false), None);
         forget(media_keys);
         assert_eq!(wait_for_owner(900, || false), None);
-        assert_eq!(player_keys(900), None);
+        assert!(!store().players.contains_key(&900));
     }
 }

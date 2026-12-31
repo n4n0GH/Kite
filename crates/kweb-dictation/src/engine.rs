@@ -325,7 +325,6 @@ mod tests {
         assert_eq!([1, 2, 4, 8, 24].map(threads), [1, 1, 2, 4, 4]);
     }
 
-    /// With a model and a recording (WAV, 16000 samples a second, one channel, 16 bits):
     /// What it takes with so many threads; how many are chosen for a while of it.
     fn chosen(pace: &mut Pace, seconds: usize, took: impl Fn(usize) -> f64) -> Vec<usize> {
         let mut now = pace.of[pace.now].threads;
@@ -353,6 +352,7 @@ mod tests {
         assert_eq!(chosen(&mut Pace::new(1), 60, |_| 2.0), [1]);
     }
 
+    /// With a model and a recording (WAV, 16000 samples a second, one channel, 16 bits):
     /// `KWEB_TEST_MODEL=<gguf> KWEB_TEST_WAV=<wav> KWEB_TEST_LANG=en cargo test -p kweb-dictation
     /// -- --ignored --nocapture recording` (`KWEB_TEST_THREADS`: with so many.)
     #[test]

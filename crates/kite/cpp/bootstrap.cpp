@@ -32,6 +32,7 @@
 
 #include "imeguard.h"
 #include "popupfocus.h"
+#include "qmlguard.h"
 
 // The QtWebEngineQuick headers are not always packaged (openSUSE ships the
 // runtime only), so declare the single exported entry point we need.
@@ -435,22 +436,11 @@ private:
         static const bool on = qEnvironmentVariable("QTWEBENGINE_CHROMIUM_FLAGS").contains(QLatin1String("FluentOverlayScrollbar"));
         return on;
     }
-    static QQuickItem *webViewAt(QQuickWindow *win, const QPointF &scenePos)
-    {
-        QQuickItem *item = win->contentItem();
-        while (item) {
-            if (item->inherits("QQuickWebEngineView")) return item;
-            QQuickItem *child = item->childAt(item->mapFromScene(scenePos).x(), item->mapFromScene(scenePos).y());
-            if (!child) return nullptr;
-            item = child;
-        }
-        return nullptr;
-    }
     void revealScrollbar(QQuickWindow *win, const QPointF &scenePos)
     {
         constexpr qreal zone = 32;      // px from the page's right edge
         constexpr qint64 every = 700;   // ms between nudges (the bar shows ~1 s)
-        QQuickItem *view = webViewAt(win, scenePos);
+        QQuickItem *view = viewAt(win, scenePos);
         const bool near = view && view->mapFromScene(scenePos).x() >= view->width() - zone;
         if (!near) { m_scrollbarNear = false; return; }
         if (m_scrollbarNear && m_lastNudge.isValid() && m_lastNudge.elapsed() < every) return;
@@ -847,37 +837,35 @@ static void kiteMessageHandler(QtMsgType type, const QMessageLogContext &context
     kite_log(level, context.category ? context.category : "default", text.constData());
 }
 
-// The main and private profiles: at start, or later when QtWebEngine is first needed
-// (Main.qml ensureQt: in kweb mode it isn't started until then). Each once.
-extern "C" void kite_cpp_hook_main_profiles()
+// Each profile's hooks (glue.cpp), once in its life.
+static void hookProfile(QObject *profile, int kind)
 {
     static QSet<QObject *> hooked;
+    if (!profile || hooked.contains(profile)) return;
+    hooked.insert(profile);
+    // (Another may be made in the same place in memory: the private windows' profile ends
+    // with the last of them.)
+    QObject::connect(profile, &QObject::destroyed, qApp, [profile] { hooked.remove(profile); });
+    kite_install_profile_hooks(profile, kind);
+}
+
+// The main and private profiles: when QtWebEngine is started (at start, or in kweb mode
+// when it is first needed), and as private browsing begins (Main.qml).
+extern "C" void kite_cpp_hook_main_profiles()
+{
     if (!g_engine || g_engine->rootObjects().isEmpty()) return;
     QObject *root = g_engine->rootObjects().first();
     const std::pair<const char *, int> which[] = {{"profile", 0}, {"privateProfile", 1}};
-    for (const auto &[name, kind] : which) {
-        QObject *p = root->property(name).value<QObject *>();
-        if (p && !hooked.contains(p)) {
-            hooked.insert(p);
-            kite_install_profile_hooks(p, kind);
-        }
-    }
+    for (const auto &[name, kind] : which) hookProfile(root->property(name).value<QObject *>(), kind);
 }
 
 // Container tabs' profiles are created later (Main.qml containerProfile()):
 // hook the ones not hooked yet.
 extern "C" void kite_cpp_hook_container_profiles()
 {
-    static QSet<QObject *> hooked;
     if (!g_engine || g_engine->rootObjects().isEmpty()) return;
     const QVariantMap profiles = g_engine->rootObjects().first()->property("containerProfiles").toMap();
-    for (const QVariant &v : profiles) {
-        QObject *p = v.value<QObject *>();
-        if (p && !hooked.contains(p)) {
-            hooked.insert(p);
-            kite_install_profile_hooks(p, 2);
-        }
-    }
+    for (const QVariant &v : profiles) hookProfile(v.value<QObject *>(), 2);
 }
 
 // A container tab's profile, if one of its tabs was opened this session (Main.qml
@@ -897,6 +885,7 @@ void kiteWakeContainer(const QString &id)
 }
 
 extern "C" void kite_init_dns();
+extern "C" void kite_qt_is_there();
 
 extern "C" int kite_bootstrap(int argc, char **argv, const char *version)
 {
@@ -910,6 +899,7 @@ extern "C" int kite_bootstrap(int argc, char **argv, const char *version)
 
     static int s_argc = argc;
     QApplication app(s_argc, argv);
+    kite_qt_is_there();
     QApplication::setApplicationName(QStringLiteral("kite"));
     QApplication::setOrganizationName(QStringLiteral("kde"));
     QApplication::setApplicationDisplayName(QStringLiteral("Kite"));
@@ -929,7 +919,11 @@ extern "C" int kite_bootstrap(int argc, char **argv, const char *version)
     QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("io.github.n4n0gh.kite"), QIcon(QStringLiteral(":/qt/qml/org/kde/kite/icons/io.github.n4n0gh.kite.svg"))));
     QApplication::setQuitOnLastWindowClosed(false);
 
+    KiteQmlNetwork network;
+    KiteOwnDelegates delegates;
     QQmlApplicationEngine engine;
+    engine.setNetworkAccessManagerFactory(&network);
+    engine.addUrlInterceptor(&delegates);
     g_engine = &engine;
     engine.addImageProvider(QStringLiteral("kitefavicon"), new KiteFaviconProvider);
     engine.addImageProvider(QStringLiteral("kiteprofile"), new KiteProfilePictureProvider);

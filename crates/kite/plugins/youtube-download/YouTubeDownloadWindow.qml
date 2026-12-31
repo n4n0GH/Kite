@@ -23,7 +23,7 @@ Item {
     readonly property string video: tab ? Ytdl.videoUrl(tab.url) : ""
     readonly property bool available: !!store && store.program !== "" && video !== ""
     // What became of this video, if it was asked for this session.
-    readonly property var job: { if (!store || !video) return null; store.jobs; return store.find(video) }
+    readonly property var job: { if (!store || !video) return null; store.jobs; return store.findFor(video, win.privateMode) }
     readonly property bool looking: !!job && job.state === "looking"
     readonly property bool coming: !!job && (job.state === "running" || job.state === "paused")
     readonly property bool done: !!job && job.state === "done"
@@ -108,7 +108,8 @@ Item {
                 Layout.fillWidth: true
                 visible: root.failed
                 type: Kirigami.MessageType.Error
-                text: root.job ? root.job.error : ""
+                // (It can have a site's own words in it, and this item takes markup.)
+                text: root.job ? "<span>" + root.job.error.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>") + "</span>" : ""
             }
             QQC2.Label {
                 Layout.fillWidth: true

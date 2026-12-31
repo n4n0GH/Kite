@@ -19,7 +19,8 @@ patches applied, and pdf.js, and parakeet.cpp with ggml. That folder is not in g
 ## Checking a change
 
 `scripts/check.sh` runs what `.github/workflows/ci.yml` runs on every push and pull
-request: the Rust tests, the JavaScript tests, and `cargo audit` where it is installed.
+request: the layout of the Rust code, the Flatpak's lists of sources, the Rust tests, the
+JavaScript tests, and `cargo audit` where it is installed.
 
 A change that fixes something comes with a test that fails without it, where one can be
 written: a unit test beside the code. For a fault of kweb's in how a page looks or
@@ -43,8 +44,8 @@ a small test page.
 ## Style
 
 - Rust: rustfmt's layout, with Kite's line length (`rustfmt.toml`). Run
-  `cargo fmt -p kite -p kite-core -p kite-bus -p kweb -p kweb-mse -p kweb-capture -p kweb-rtc -p kweb-print -p kweb-spelling -p kweb-editing -p kweb-eme`
-  before committing; not `--all`, which would format the Servo crates in `third_party/servo` too. CI
+  `rustfmt --edition 2021 $(git ls-files 'crates/*.rs')` before committing; not
+  `cargo fmt --all`, which would format the Servo crates in `third_party/servo` too. CI
   checks it.
   Every `unsafe` block has a `// SAFETY:` comment saying why it holds (the crates warn
   about one without, `clippy::undocumented_unsafe_blocks`).

@@ -120,7 +120,12 @@ impl Page {
 
     /// The elements in one, without the texts.
     pub fn children<'a>(&'a self, node: &'a Node) -> impl DoubleEndedIterator<Item = &'a Node> + 'a {
-        node.children.iter().filter_map(|id| self.node(*id))
+        node.children.iter().filter(|id| self.is_child(**id, node.id)).filter_map(|id| self.node(*id))
+    }
+
+    /// (One that several say is theirs is the last one's: the way down would else not end.)
+    fn is_child(&self, id: Id, of: Id) -> bool {
+        self.parents.get(&id) == Some(&of)
     }
 
     fn is_in(&self, id: Id, ancestor: Id) -> bool {
@@ -146,12 +151,12 @@ impl Page {
 
     /// Whether a line begins with an element that is in a line, and whether one begins
     /// further on in it.
-    fn lines_in(&self, node: &Node) -> (bool, bool) {
-        if node.lines != Lines::Inline {
+    fn lines_in(&self, node: &Node, deep: u32) -> (bool, bool) {
+        if node.lines != Lines::Inline || deep > MOST_DEEP {
             return (node.starts_line, false);
         }
         let (mut begins, mut wraps, mut any) = (node.starts_line, false, false);
-        for child in &node.children {
+        for child in node.children.iter().filter(|child| self.is_child(**child, node.id)) {
             let (first, later, empty) = match self.items.get(child) {
                 Some(Item::Text(text)) => {
                     let mut starts = text.lines.iter().filter(|line| line.starts_line);
@@ -159,7 +164,7 @@ impl Page {
                     (first, starts.nth(first.into()).is_some(), text.is_empty())
                 }
                 Some(Item::Node(child)) => {
-                    let (first, later) = self.lines_in(child);
+                    let (first, later) = self.lines_in(child, deep + 1);
                     (first || child.lines == Lines::Block, later || child.lines == Lines::Block, false)
                 }
                 None => continue,
@@ -184,7 +189,7 @@ impl Page {
         let mut flow = Flow::default();
         // The bullet of a list is beside the lines, and in the first of them for who reads.
         let mut after_bullet = false;
-        for (index, child) in node.children.iter().enumerate() {
+        for (index, child) in node.children.iter().enumerate().filter(|(_, child)| self.is_child(**child, id)) {
             let goes_on = std::mem::take(&mut after_bullet);
             match self.items.get(child) {
                 Some(Item::Text(text)) => {
@@ -193,7 +198,7 @@ impl Page {
                     after_bullet = index == 0 && text.look.generated && node.role == Role::ListItem;
                 }
                 Some(Item::Node(child)) => {
-                    let (begins, wraps) = self.lines_in(child);
+                    let (begins, wraps) = self.lines_in(child, 0);
                     let begins = begins && !goes_on;
                     flow.add_child(child.id, index as u32, child.lines == Lines::Block, begins, wraps);
                 }
@@ -225,11 +230,12 @@ impl Page {
         // (What is between a table and its rows, and a row and its cells: groups of rows, and
         // what is nothing in particular. Not another table.)
         fn find<'a>(page: &'a Page, node: &'a Node, wanted: &dyn Fn(Role) -> bool, found: &mut Vec<&'a Node>) {
-            for child in page.children(node) {
+            let mut next: Vec<&Node> = page.children(node).rev().collect();
+            while let Some(child) = next.pop() {
                 if wanted(child.role) {
                     found.push(child);
                 } else if !matches!(child.role, Role::Table | Role::TreeTable) {
-                    find(page, child, wanted, found);
+                    next.extend(page.children(child).rev());
                 }
             }
         }
@@ -421,6 +427,9 @@ impl Page {
     }
 }
 
+/// Lines are looked for in elements within elements so deep.
+const MOST_DEEP: u32 = 500;
+
 /// More elements than this with other text in one go, and nobody is told what changed in each.
 const MOST_TOLD: usize = 400;
 
@@ -486,9 +495,20 @@ impl Tree {
         page.children(node).map(|child| Ref::Node(number, child.id)).collect()
     }
 
-    /// The page in a frame of another, if it is there, and could be.
+    /// The page in a frame of another, if it is there, and could be: not one that is around it.
     fn framed(&self, outer: u64, inner: u64) -> Option<u64> {
-        (inner != outer && inner != self.top && self.pages.get(&inner)?.node(ROOT).is_some()).then_some(inner)
+        self.pages.get(&inner)?.node(ROOT)?;
+        let mut at = outer;
+        for _ in 0..64 {
+            if at == inner {
+                return None;
+            }
+            if at == self.top {
+                return (inner != self.top).then_some(inner);
+            }
+            at = self.frame_of(at)?.0;
+        }
+        None
     }
 
     /// Whether the elements above lead to the view.
@@ -519,10 +539,6 @@ impl Tree {
         None
     }
 
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
-
     /// How far a page's corner is from the view's.
     fn corner(&self, number: u64) -> (f32, f32) {
         let mut corner = (0., 0.);
@@ -534,7 +550,7 @@ impl Tree {
             let Some((outer, id)) = self.frame_of(number) else { break };
             let page = &self.pages[&outer];
             let Some(node) = page.node(id) else { break };
-            let rect = self.scrolled(page, node.rect, node.inside);
+            let rect = Self::scrolled(page, node.rect, node.inside);
             let frame = node.frame.unwrap_or_default();
             corner = (corner.0 + rect.x + frame.x, corner.1 + rect.y + frame.y);
             number = outer;
@@ -542,8 +558,8 @@ impl Tree {
         corner
     }
 
-    fn scrolled(&self, page: &Page, mut rect: Rect, inside: Id) -> Rect {
-        let mut inside = inside;
+    /// The rectangle as what it is in, and what that is in, are scrolled.
+    fn scrolled(page: &Page, mut rect: Rect, mut inside: Id) -> Rect {
         for _ in 0..256 {
             let Some(holder) = page.node(inside) else { break };
             if let Some((x, y)) = holder.scrolled {
@@ -561,7 +577,7 @@ impl Tree {
     pub fn in_view(&self, number: u64, rect: Rect, inside: Id) -> Rect {
         let Some(page) = self.pages.get(&number) else { return Rect::default() };
         let (x, y) = self.corner(number);
-        self.scrolled(page, rect, inside).moved(x, y)
+        Self::scrolled(page, rect, inside).moved(x, y)
     }
 
     pub fn rect(&self, at: Ref) -> Rect {
@@ -579,7 +595,7 @@ impl Tree {
         let mut states = node.states;
         states.add(State::Visible);
         let shows = Rect::new(0., 0., page.size.0, page.size.1);
-        states.set(State::Showing, node.id == ROOT || shows.meets(&self.scrolled(page, node.rect, node.inside)));
+        states.set(State::Showing, node.id == ROOT || shows.meets(&Self::scrolled(page, node.rect, node.inside)));
         if node.id == ROOT {
             states.set(State::Busy, page.loading);
         }

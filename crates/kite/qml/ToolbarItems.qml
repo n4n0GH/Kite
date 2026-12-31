@@ -38,7 +38,7 @@ QtObject {
     // This profile's picture, as the profile picker shows it (bootstrap.cpp): the
     // Profiles button's icon. (`fresh`: any number; another one asks for the picture
     // anew, as it may have been changed in the picker since.)
-    function profilePicture(fresh) { return "image://kiteprofile/" + fresh + "/" + encodeURIComponent(Browser.currentProfile()) }
+    function profilePicture(fresh) { return "image://kiteprofile/" + fresh + "/" + encodeURIComponent(Browser.profileName()) }
 
     // A stored list made usable: unknown ids dropped, duplicates removed
     // (except repeatable items), required items added if missing.

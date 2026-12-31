@@ -344,7 +344,7 @@ impl Cutter {
     /// The number of the next picture. (It has one before the page gets it: should the page not
     /// give it back, the other side sees that one is missing.)
     pub fn number(&mut self) -> u16 {
-        self.picture = self.picture + 1 & 0x7fff;
+        self.picture = (self.picture + 1) & 0x7fff;
         self.picture
     }
 
@@ -600,7 +600,6 @@ impl Gatherer {
         }
         if let Some((number, _)) = said.number {
             self.given.push_back(number);
-            self.given.truncate(256);
             if self.given.len() > 128 {
                 self.given.pop_front();
             }
@@ -655,6 +654,7 @@ impl Gatherer {
         self.join(said, part)
     }
 
+    /// (Several layers of one picture come one after another: what the first says of it holds.)
     fn join(&mut self, said: Said, part: &[u8]) -> Option<()> {
         if self.data.is_empty() {
             if !said.first {
@@ -838,7 +838,6 @@ fn read_vp9(payload: &[u8]) -> Option<(Said, &[u8])> {
     Some((said, read.as_slice()))
 }
 
-/// (Several layers of one picture come one after another: what the first says of it holds.)
 /// Finds numbers that are missing and that no picture misses. What mends others (`ulpfec`) has its
 /// place in the order, but isn't sent again when it is lost: waiting for it held up all pictures
 /// from there on. Where the pictures have numbers too (VP9, and Firefox's VP8), those tell. Chromium's VP8

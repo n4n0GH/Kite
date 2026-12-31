@@ -8,11 +8,15 @@
 //   - the WebGL graphics card name, CPU core count and memory size are
 //     generic, and the screen's usable area is the whole screen.
 // Patched functions are proxies of the originals, so they still read as
-// native code. Not covered: workers, fonts.
+// native code. Not covered: workers, canvases off the page (OffscreenCanvas), fonts.
 (() => {
   'use strict';
-  if (window.__kiteFingerprint) return;
-  Object.defineProperty(window, '__kiteFingerprint', {value: true});
+  // Once for a page, however many of a site's rules bring it here: the getter of ours
+  // answers for no screen at all, where the browser's own throws. (No name of Kite's
+  // that a page could look for.)
+  try {
+    if (Object.getOwnPropertyDescriptor(Screen.prototype, 'availLeft').get.call(null) === 0) return;
+  } catch (e) { /* the browser's own */ }
 
   const SEED = __KITE_SEED__ >>> 0;
   // A deterministic number for (seed, i): which pixels or samples change.
@@ -63,23 +67,19 @@
     return img;
   });
 
-  // toDataURL / toBlob: the picture is exported from a blurred copy.
+  // toDataURL / toBlob: the picture is exported from a blurred copy, whatever the canvas
+  // is drawn with. (The page's own is not asked for a context: one without any would be a
+  // 2D canvas from then on. One that holds another site's picture throws here, as it would
+  // for the page.)
   const blurredCopy = canvas => {
     if (!canvas.width || !canvas.height) return canvas;
-    let ctx;
-    try { ctx = canvas.getContext('2d'); } catch (e) { return canvas; }
-    if (!ctx) {
-      // A WebGL canvas: copy it into a 2D canvas first.
-      const c2 = document.createElement('canvas');
-      c2.width = canvas.width; c2.height = canvas.height;
-      c2.getContext('2d').drawImage(canvas, 0, 0);
-      return blurredCopy(c2);
-    }
     const copy = document.createElement('canvas');
     copy.width = canvas.width; copy.height = canvas.height;
+    const ctx = copy.getContext('2d');
+    ctx.drawImage(canvas, 0, 0);
     const img = Reflect.apply(getImageData, ctx, [0, 0, canvas.width, canvas.height]);
     noisePixels(img.data);
-    copy.getContext('2d').putImageData(img, 0, 0);
+    ctx.putImageData(img, 0, 0);
     return copy;
   };
   patch(HTMLCanvasElement.prototype, 'toDataURL', (target, self, args) => Reflect.apply(target, blurredCopy(self), args));
@@ -107,22 +107,43 @@
   // Samples get a change far below hearing (about 1e-7), once per buffer.
   const noisedBuffers = new WeakSet();
   if (window.AudioBuffer) {
-    patch(AudioBuffer.prototype, 'getChannelData', (target, self, args) => {
-      const data = Reflect.apply(target, self, args);
+    const getChannelData = AudioBuffer.prototype.getChannelData;
+    const noised = (buffer, args) => {
+      const data = Reflect.apply(getChannelData, buffer, args);
       if (!noisedBuffers.has(data)) {
         noisedBuffers.add(data);
         for (let i = 0; i < data.length; i += 97) data[i] += ((mix(i) & 0xff) - 128) * 1e-9;
       }
       return data;
+    };
+    patch(AudioBuffer.prototype, 'getChannelData', (target, self, args) => noised(self, args));
+    // (Copies what the buffer holds, which has the changes from then on.)
+    patch(AudioBuffer.prototype, 'copyFromChannel', (target, self, args) => {
+      try { noised(self, [args[1]]); } catch (e) { /* no such channel: said by the call itself */ }
+      return Reflect.apply(target, self, args);
     });
   }
   if (window.AnalyserNode) {
-    patch(AnalyserNode.prototype, 'getFloatFrequencyData', (target, self, args) => {
+    const blur = (name, step, by) => patch(AnalyserNode.prototype, name, (target, self, args) => {
       const out = Reflect.apply(target, self, args);
       const data = args[0];
-      if (data) for (let i = 0; i < data.length; i += 7) data[i] += ((mix(i) & 0xff) - 128) * 1e-4;
+      if (data) for (let i = 0; i < data.length; i += step) data[i] += by(mix(i));
       return out;
     });
+    blur('getFloatFrequencyData', 7, h => ((h & 0xff) - 128) * 1e-4);
+    blur('getFloatTimeDomainData', 7, h => ((h & 0xff) - 128) * 1e-9);
+    // (Whole numbers from 0 to 255: one of about 80 is one off, as with pixels. The array
+    // is one of bytes, which would wrap around at the ends: those are left.)
+    for (const name of ['getByteFrequencyData', 'getByteTimeDomainData'])
+      patch(AnalyserNode.prototype, name, (target, self, args) => {
+        const out = Reflect.apply(target, self, args);
+        const data = args[0];
+        if (data) for (let i = 0; i < data.length; i++) {
+          const h = mix(i);
+          if (h % 80 === 0 && data[i] > 0 && data[i] < 255) data[i] += h & 0x10000 ? 1 : -1;
+        }
+        return out;
+      });
   }
 
   // ---- hardware -------------------------------------------------------------

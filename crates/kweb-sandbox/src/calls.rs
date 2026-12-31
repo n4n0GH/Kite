@@ -21,7 +21,7 @@ pub(crate) const ALLOWED: &[c_long] = &[
     // What is open.
     libc::SYS_read, libc::SYS_write, libc::SYS_readv, libc::SYS_writev, libc::SYS_pread64, libc::SYS_pwrite64,
     libc::SYS_preadv, libc::SYS_pwritev, libc::SYS_preadv2, libc::SYS_pwritev2, libc::SYS_lseek, libc::SYS_close, libc::SYS_close_range, libc::SYS_dup,
-    libc::SYS_dup3, libc::SYS_fcntl, libc::SYS_fstat, libc::SYS_fstatfs, libc::SYS_ftruncate, libc::SYS_fallocate,
+    libc::SYS_dup3, libc::SYS_fstat, libc::SYS_fstatfs, libc::SYS_ftruncate, libc::SYS_fallocate,
     libc::SYS_fadvise64, libc::SYS_flock, libc::SYS_fsync, libc::SYS_fdatasync, libc::SYS_getdents64, libc::SYS_sendfile, libc::SYS_copy_file_range,
     // What can be opened, and what is known of files that can't.
     libc::SYS_newfstatat, libc::SYS_statx, libc::SYS_faccessat, libc::SYS_faccessat2,
@@ -164,8 +164,29 @@ fn program(refused: Refused, writes: bool) -> Vec<sock_filter> {
     // SAFETY: only asks for this process's number.
     let own = unsafe { libc::getpid() } as u32;
     only(libc::SYS_tgkill, &[op(LOAD, low(0)), unless(EQUAL, own, 1), op(RETURN, ALLOW), op(RETURN, no)]);
-    // A pair of sockets, which are connected with each other and nothing else.
-    only(libc::SYS_socketpair, &[op(LOAD, low(0)), unless(EQUAL, libc::AF_UNIX as u32, 1), op(RETURN, ALLOW), op(RETURN, no)]);
+    // A pair of sockets, which are connected with each other and nothing else. (Not such as send
+    // single letters: one of those can send to any socket that has a name.)
+    let kind = !(libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK) as u32;
+    only(
+        libc::SYS_socketpair,
+        &[
+            op(LOAD, low(0)),
+            unless(EQUAL, libc::AF_UNIX as u32, 5),
+            op(LOAD, low(1)),
+            op(AND, kind),
+            sock_filter { code: EQUAL, jt: 1, jf: 0, k: libc::SOCK_STREAM as u32 },
+            unless(EQUAL, libc::SOCK_SEQPACKET as u32, 1),
+            op(RETURN, ALLOW),
+            op(RETURN, no),
+        ],
+    );
+    // What is open, and how. (Not to have the kernel send a signal to somebody about it.)
+    let mut asks = vec![op(LOAD, low(1))];
+    for what in [libc::F_SETOWN, F_SETOWN_EX, F_SETSIG] {
+        asks.extend([unless(EQUAL, what as u32, 1), op(RETURN, no)]);
+    }
+    asks.push(op(RETURN, ALLOW));
+    only(libc::SYS_fcntl, &asks);
     // To the one a socket is connected with, not to an address.
     only(libc::SYS_sendto, &[op(LOAD, low(4)), unless(EQUAL, 0, 3), op(LOAD, high(4)), unless(EQUAL, 0, 1), op(RETURN, ALLOW), op(RETURN, no)]);
     // What it may be: its limits to read, not to set.
@@ -212,6 +233,8 @@ fn program(refused: Refused, writes: bool) -> Vec<sock_filter> {
 }
 
 const PR_SET_VMA: libc::c_int = 0x5356_4d41;
+const F_SETSIG: libc::c_int = 10;
+const F_SETOWN_EX: libc::c_int = 15;
 
 pub(crate) fn forbid(refused: Refused, writes: bool) -> io::Result<()> {
     let program = program(refused, writes);

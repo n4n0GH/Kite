@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const src = fs.readFileSync(__dirname + '/sourcepretty.js', 'utf8').replace('.pragma library', '');
-const P = new Function(src + '\nreturn {looksMinified, script, sheet, markup};')();
+const P = new Function(src + '\nreturn {looksMinified, script, sheet, markup, json, jsonCompact, jsonRead, jsonNumber, jsonWrite};')();
 
 test('a minified script is laid out, blocks indented', () => {
   const out = P.script('function a(b){if(b){return 1}else{return 2}}var c=a(1);');
@@ -55,4 +55,39 @@ test('markup keeps what scripts hold, laid out, and pre as it came', () => {
 test('XML: no void elements, self-closing tags stay', () => {
   assert.strictEqual(P.markup('<?xml version="1.0"?><a><br><c/></br><!-- n --></a>', true),
     '<?xml version="1.0"?>\n<a>\n  <br>\n    <c/>\n  </br>\n  <!-- n -->\n</a>');
+});
+
+test('what a call holds is laid out as elsewhere, statement by statement', () => {
+  const out = P.script('(()=>{"use strict";var e=1;for(var i=0;i<2;i++){e+=i}$(function(){a();b()})})()');
+  assert.ok(out.includes('\n  "use strict";\n  var e=1;\n  for(var i=0;i<2;i++){\n'), out);
+  assert.ok(out.includes('\n    a();\n    b()\n'), out);
+});
+
+test('templates in templates, and a regular expression after a condition', () => {
+  const t = 'x=`a${`b  ${"}"}  c`}  d`;if(a)/x"y/.test(b);c=(a)/2;d="e"';
+  const out = P.script(t);
+  assert.ok(out.includes('`a${`b  ${"}"}  c`}  d`'), out);
+  assert.ok(out.includes('/x"y/.test(b);\nc=(a)/2;\nd="e"'), out);
+});
+
+test('nested rules keep their selectors', () => {
+  const out = P.sheet('@media (min-width:1px){a:hover{color:red;&:focus{top:0}}a::before{content:"{";left:1px}}');
+  assert.ok(out.includes('  a:hover {\n    color: red;\n    &:focus {\n      top: 0\n'), out);
+  assert.ok(out.includes('  a::before {\n    content: "{";\n    left: 1px\n'), out);
+});
+
+test('JSON is laid out by its text', () => {
+  const text = '{"id":12345678901234567890,"2":1,"1":[],"v":1.0,"a":"x, {\\"y\\": 1}","a":{ }}';
+  const out = P.json(text);
+  assert.strictEqual(out, '{\n  "id": 12345678901234567890,\n  "2": 1,\n  "1": [],\n  "v": 1.0,\n  "a": "x, {\\"y\\": 1}",\n  "a": {}\n}');
+  assert.strictEqual(P.jsonCompact(out), text.replace('{ }', '{}'));
+  assert.strictEqual(P.json('{"a":1}\n{"a":2}\n'), '{\n  "a": 1\n}\n{\n  "a": 2\n}');
+});
+
+test('JSON read keeps the numbers a script cannot hold', () => {
+  const v = P.jsonRead('{"id":12345678901234567890,"n":12,"s":"1.0"}');
+  assert.strictEqual(P.jsonNumber(v.id), '12345678901234567890');
+  assert.strictEqual(v.n, 12);
+  assert.strictEqual(P.jsonNumber(v.s), null);
+  assert.strictEqual(P.jsonWrite(v), '{\n  "id": 12345678901234567890,\n  "n": 12,\n  "s": "1.0"\n}');
 });

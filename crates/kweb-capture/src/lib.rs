@@ -30,7 +30,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
@@ -133,9 +133,21 @@ fn test() -> Option<String> {
     std::env::var("KWEB_TEST_CAPTURE").ok()
 }
 
-/// The user lets the pages of a process have these. (In Kite's process.)
-pub fn allow(process: u64, camera: bool, microphone: bool) {
-    afar::allow(process, camera, microphone);
+/// The user lets a page (`kweb_bridge::theirs`) of a process have these, for as long as it is
+/// there. (In Kite's process.)
+pub fn allow(process: u64, page: u64, camera: bool, microphone: bool) {
+    afar::allow(process, page, camera, microphone);
+}
+
+/// The user takes back what the pages of a tab were let have. (In Kite's process.)
+pub fn disallow(view: u64) {
+    afar::disallow(view);
+}
+
+/// How Kite knows whether a process says that its pages have a camera or a microphone, and so
+/// whether the user sees a sign of it: one that has a device and doesn't say so loses it.
+pub fn set_signs(shown: fn(u64, Kind) -> bool) {
+    let _ = afar::SIGNS.set(shown);
 }
 
 /// The devices there are. (It takes a while: not for a page's thread.)
@@ -373,8 +385,12 @@ type StandIn = Mutex<Option<(gst::Caps, usize, gst::Buffer)>>;
 
 fn hand_out(listeners: &Listeners, sample: &gst::Sample, stand_in: &StandIn) {
     let (Some(buffer), Some(caps)) = (sample.buffer(), sample.caps()) else { return };
-    for ear in lock(listeners).iter_mut() {
+    // (Let go of without the lock: a track that ends with its last holder takes it.)
+    let mut held = Vec::new();
+    let mut listeners = lock(listeners);
+    for ear in listeners.iter_mut() {
         let Some(track) = ear.track.upgrade() else { continue };
+        held.push(track.clone());
         let buffer = if track.enabled.load(Ordering::Relaxed) {
             buffer.to_owned()
         } else {
@@ -390,6 +406,7 @@ fn hand_out(listeners: &Listeners, sample: &gst::Sample, stand_in: &StandIn) {
         };
         ear.give(buffer, Some(caps));
     }
+    drop(listeners);
 }
 
 /// What gives a track its pictures or its sound where no device does: the other side of a call,
@@ -513,6 +530,7 @@ impl Source {
         let pipeline = gst::Pipeline::new();
         let sink = AppSink::builder().caps(&modes::output_caps(kind, &mode)).sync(false).drop(true).max_buffers(4).build();
         let mut chain = elements;
+        let most = mode.most;
         for name in modes::converters(kind, &mode) {
             chain.push(gst::ElementFactory::make(name).build().map_err(|e| unreadable(&e))?);
         }
@@ -552,11 +570,20 @@ impl Source {
         let failed = first.clone();
         let heard = listeners.clone();
         let stand_in = StandIn::default();
+        // (A little less: what comes at just that pace comes a little early now and then.)
+        let apart = most.map(|most| Duration::from_secs_f64(0.9 / most.max(0.1)));
+        let mut last: Option<Instant> = None;
         sink.set_callbacks(
             AppSinkCallbacks::builder()
                 .new_sample(move |sink| {
                     let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
                     let _ = first.send(Ok(sample.caps_owned()));
+                    if let Some(apart) = apart {
+                        if last.is_some_and(|last| last.elapsed() < apart) {
+                            return Ok(gst::FlowSuccess::Ok);
+                        }
+                        last = Some(Instant::now());
+                    }
                     hand_out(&heard, &sample, &stand_in);
                     Ok(gst::FlowSuccess::Ok)
                 })
@@ -598,6 +625,9 @@ impl Source {
         let mut settings = modes::settings(&device, &caps);
         settings.processing = if kind == Kind::Microphone { wish.processing } else { Processing::NONE };
         settings.surface = surface.unwrap_or_default();
+        if let Some(most) = most.filter(|most| settings.frame_rate == 0. || settings.frame_rate > *most) {
+            settings.frame_rate = most;
+        }
         let source = Arc::new(Source {
             session: Mutex::new(session),
             line: Mutex::new(None),
@@ -679,28 +709,28 @@ impl Source {
         let over = {
             let mut tracks = lock(&self.tracks);
             tracks.retain(|track| track.upgrade().is_some_and(|track| !track.ended.load(Ordering::Acquire)));
-            tracks.is_empty()
+            // (Said while nobody can add one: see `open`.)
+            tracks.is_empty() && !self.closed.swap(true, Ordering::AcqRel)
         };
         if over {
-            self.close();
+            self.let_go();
         }
     }
 
     fn close(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            self.let_go();
         }
-        if let Some(open) = &mut *lock(&OPEN) {
-            if open.get(&self.key).is_some_and(|source| std::ptr::eq(source.as_ptr(), self)) {
-                open.remove(&self.key);
-            }
-        }
+    }
+
+    fn let_go(&self) {
         if let Some(line) = lock(&self.line).take() {
             let _ = line.shutdown(std::net::Shutdown::Both);
         }
         // (Not on a thread of the pipeline's own, nor on a page's: it waits for the device.)
         let session = lock(&self.session).take();
         let Some(pipeline) = lock(&self.pipeline).take() else { return };
+        let (key, own) = (self.key.clone(), std::ptr::from_ref(self) as usize);
         std::thread::spawn(move || {
             if let Some(end) = session {
                 end();
@@ -710,7 +740,14 @@ impl Source {
             }
             let _ = pipeline.set_state(gst::State::Null);
             drop(pipeline);
-            let open = lock(&OPEN);
+            // (Last: whoever opens another device just now, which can take long, has the lock.
+            // Until then it is known as closed.)
+            let mut open = lock(&OPEN);
+            if let Some(open) = &mut *open {
+                if open.get(&key).is_some_and(|source| source.as_ptr() as usize == own) {
+                    open.remove(&key);
+                }
+            }
             if open.as_ref().is_none_or(HashMap::is_empty) {
                 watch(false);
             }
@@ -780,18 +817,25 @@ impl Drop for TrackInner {
 #[derive(Clone)]
 pub struct Track(Arc<TrackInner>);
 
-/// Opens a device. (It takes a while: not for a page's thread.)
 /// Whether the sound can be worked on at all (GStreamer's `webrtcdsp` is there).
 fn has_processing() -> bool {
     static HAS: OnceLock<bool> = OnceLock::new();
     *HAS.get_or_init(|| ["webrtcdsp", "webrtcechoprobe", "audiomixer"].iter().all(|name| gst::ElementFactory::find(name).is_some()))
 }
 
+/// Opens a device. (It takes a while: not for a page's thread.)
 pub fn open(kind: Kind, wish: &Wish) -> Result<Track, Trouble> {
     if kweb_bridge::role() == Role::Page {
         return afar::open(afar::Wanted::Device(kind, wish.clone()));
     }
-    Source::open(kind, wish).map(Track::of)
+    loop {
+        let track = Source::open(kind, wish).map(Track::of)?;
+        // (One that was open already may have lost its last track, and be closed, just before it
+        // got this one.)
+        if !track.0.source.closed.load(Ordering::Acquire) || track.ended() {
+            return Ok(track);
+        }
+    }
 }
 
 impl Track {

@@ -212,6 +212,19 @@ impl Parental {
         Ok(Self::at(&crate::paths::base_dir()?))
     }
 
+    /// Holds the file while it is read, changed and written: another thread (the lists'
+    /// updater notes what it fetched) or the Kite of another profile would else write over
+    /// what was changed meanwhile. Not to be nested.
+    fn alone<T>(&self, change: impl FnOnce() -> T) -> T {
+        static HERE: Mutex<()> = Mutex::new(());
+        let _here = HERE.lock().unwrap_or_else(|e| e.into_inner());
+        // (Without the lock file, on a file system that has none, the change still counts.)
+        let _ = std::fs::create_dir_all(&self.base);
+        let file = std::fs::File::create(self.base.join("parental.lock")).ok();
+        let _ = file.as_ref().map(|file| file.lock());
+        change()
+    }
+
     fn load(&self) -> Stored {
         match std::fs::read_to_string(self.base.join(FILE)) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
@@ -258,6 +271,10 @@ impl Parental {
     /// Looks whether the file is as Kite left it, and puts it back from its copy if it
     /// isn't. Once, as a profile loads: it hashes like a password check does.
     pub fn check(&self) -> Integrity {
+        self.alone(|| self.check_now())
+    }
+
+    fn check_now(&self) -> Integrity {
         let path = self.base.join(FILE);
         let text = std::fs::read_to_string(&path).ok();
         let copy = std::fs::read_to_string(self.base.join(COPY)).ok();
@@ -291,7 +308,7 @@ impl Parental {
 
     /// The parent gave the password for a file changed outside Kite: it counts as it is.
     pub fn accept(&self) -> anyhow::Result<()> {
-        self.save_sealed(&self.load(), true)
+        self.alone(|| self.save_sealed(&self.load(), true))
     }
 
     /// When the file was last put back from its copy (ms), 0 if the parent knows.
@@ -300,9 +317,7 @@ impl Parental {
     }
 
     pub fn dismiss_restored(&self) -> anyhow::Result<()> {
-        let mut s = self.load();
-        s.restored = 0;
-        self.save(&s)
+        self.alone(|| self.save(&Stored { restored: 0, ..self.load() }))
     }
 
     /// The site filter's files as Kite wrote them (name to SHA-256). None without a
@@ -313,6 +328,10 @@ impl Parental {
     }
 
     fn record_files(&self, changes: Vec<(String, Option<String>)>) {
+        self.alone(|| self.record_files_now(changes))
+    }
+
+    fn record_files_now(&self, changes: Vec<(String, Option<String>)>) {
         let mut s = self.load();
         if s.password.is_none() {
             return;
@@ -342,8 +361,12 @@ impl Parental {
 
     /// Sets the parent password. One that's set has to be given to change it.
     pub fn set_password(&self, current: &str, new: &str) -> anyhow::Result<()> {
+        self.alone(|| self.set_password_now(current, new))
+    }
+
+    fn set_password_now(&self, current: &str, new: &str) -> anyhow::Result<()> {
         if self.has_password() {
-            self.verify(current)?;
+            self.verify_now(current)?;
         }
         if new.chars().count() < MIN_PASSWORD {
             anyhow::bail!("The password needs at least {MIN_PASSWORD} characters.");
@@ -359,6 +382,10 @@ impl Parental {
     /// before the next is looked at, growing with each (kept in the file, so that
     /// starting Kite again doesn't shorten it).
     pub fn verify(&self, password: &str) -> anyhow::Result<()> {
+        self.alone(|| self.verify_now(password))
+    }
+
+    fn verify_now(&self, password: &str) -> anyhow::Result<()> {
         let mut s = self.load();
         let Some(stored) = s.password.clone() else { anyhow::bail!("No parent password is set.") };
         let since = Duration::from_millis((crate::util::now_ms() - s.last_failure).max(0) as u64);
@@ -399,9 +426,29 @@ impl Parental {
     }
 
     /// Makes the profile a child's (or changes what it's held to); None makes it an
-    /// ordinary one again. The default profile stays the parent's.
-    pub fn set_child(&self, profile: &str, restrictions: Option<Restrictions>) -> anyhow::Result<()> {
+    /// ordinary one again. The default profile stays the parent's. Gives what was among
+    /// its sites and isn't one.
+    pub fn set_child(&self, profile: &str, restrictions: Option<Restrictions>) -> anyhow::Result<Vec<String>> {
         crate::profiles::validate(profile)?;
+        let unknown = restrictions.iter().flat_map(|r| r.blocked.iter().chain(&r.allowed)).filter(|s| site_name(s).is_none()).cloned().collect();
+        self.alone(|| self.set_child_now(profile, restrictions))?;
+        Ok(unknown)
+    }
+
+    /// The parent allows a site from the page that says it is blocked: added to what the
+    /// profile is held to by now, which may have changed since this Kite last read it.
+    pub fn allow_site(&self, profile: &str, site: &str) -> anyhow::Result<()> {
+        self.alone(|| {
+            let Some(mut r) = self.restrictions(profile) else { anyhow::bail!("This profile isn't a child's any more.") };
+            if !r.allowed.iter().any(|a| a == site) {
+                r.allowed.push(site.to_owned());
+            }
+            r.blocked.retain(|b| b != site);
+            self.set_child_now(profile, Some(r))
+        })
+    }
+
+    fn set_child_now(&self, profile: &str, restrictions: Option<Restrictions>) -> anyhow::Result<()> {
         let mut s = self.load();
         match restrictions {
             Some(_) if profile == crate::profiles::Profiles::at(&self.base).default_name() => anyhow::bail!("The default profile can't be a child's profile."),
@@ -421,11 +468,13 @@ impl Parental {
 
     /// A profile got a new name: what it's held to goes with it.
     pub fn renamed(&self, from: &str, to: &str) {
-        let mut s = self.load();
-        if let Some(r) = s.children.remove(from) {
-            s.children.insert(to.to_owned(), r);
-            let _ = self.save(&s);
-        }
+        self.alone(|| {
+            let mut s = self.load();
+            if let Some(r) = s.children.remove(from) {
+                s.children.insert(to.to_owned(), r);
+                let _ = self.save(&s);
+            }
+        })
     }
 
     pub fn lock_unrestricted(&self) -> bool {
@@ -433,9 +482,7 @@ impl Parental {
     }
 
     pub fn set_lock_unrestricted(&self, on: bool) -> anyhow::Result<()> {
-        let mut s = self.load();
-        s.lock_unrestricted = on;
-        self.save(&s)
+        self.alone(|| self.save(&Stored { lock_unrestricted: on, ..self.load() }))
     }
 
     /// Whether opening this profile (None: a private session, which is held to nothing)
@@ -499,17 +546,22 @@ fn pass_is_fresh(path: &Path) -> bool {
     std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age <= PASS_MAX_AGE))
 }
 
-/// A site as typed into a list ("https://www.Example.com/page", "example.com") as the
-/// name the filter compares: "example.com". None for what isn't one.
+/// A site as typed into a list ("https://www.Example.com/page", "example.com",
+/// "*.example.com") as the name the filter compares: "example.com", and one with letters
+/// of other alphabets as requests have it ("xn--…"). None for what isn't one.
 pub fn site_name(text: &str) -> Option<String> {
     let t = text.trim().to_lowercase();
     let t = t.split_once("://").map_or(t.as_str(), |(_, rest)| rest);
+    let t = t.trim_start_matches("*.");
     let t = t.split(['/', '?', '#']).next().unwrap_or("");
     let t = t.rsplit_once('@').map_or(t, |(_, host)| host);
     let t = t.split(':').next().unwrap_or("").trim_matches('.');
     let t = t.strip_prefix("www.").unwrap_or(t);
     let ok = !t.is_empty() && t.len() <= 253 && t.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '.' || c == '_') && !t.contains("..");
-    ok.then(|| t.to_owned())
+    if !ok || t.is_ascii() {
+        return ok.then(|| t.to_owned());
+    }
+    idna::domain_to_ascii(t).ok().filter(|name| !name.is_empty())
 }
 
 fn clean_sites(list: &[String]) -> Vec<String> {
@@ -762,7 +814,8 @@ impl SiteFilter {
         *rules = match r {
             Some(r) => Rules {
                 on: true,
-                block_adult: r.block_adult,
+                // (With no list chosen there is nothing to wait for, and nothing blocked.)
+                block_adult: r.block_adult && !known(&r.lists).is_empty(),
                 safe_search: r.safe_search,
                 only_allowed: r.only_allowed,
                 blocked: clean_sites(&r.blocked).into_iter().collect(),
@@ -906,12 +959,13 @@ impl SiteFilter {
             if !stale && !force {
                 continue;
             }
-            let mut errors = self.errors.lock().unwrap_or_else(|e| e.into_inner());
-            match fetch(info) {
+            // (Fetched first: Settings reads the errors meanwhile.)
+            let fetched = fetch(info);
+            let errors = || self.errors.lock().unwrap_or_else(|e| e.into_inner());
+            match fetched {
                 // (An error page or an empty answer isn't a list.)
                 Ok(text) if parse_list(&text).take(100).count() == 100 => {
-                    errors.remove(id);
-                    drop(errors);
+                    errors().remove(id);
                     match crate::util::write_atomic(&path, text.as_bytes()) {
                         Ok(()) => notes.push((id.clone(), Some(crate::webext::amo::sha256_hex(text.as_bytes())))),
                         Err(e) => log::warn!("site filter: can't keep {id}: {e}"),
@@ -919,11 +973,11 @@ impl SiteFilter {
                 }
                 Ok(_) => {
                     log::warn!("site filter: what came for {id} isn't a list");
-                    errors.insert(id.clone(), "What was downloaded isn't a list.".into());
+                    errors().insert(id.clone(), "What was downloaded isn't a list.".into());
                 }
                 Err(e) => {
                     log::warn!("site filter: failed to fetch {id}: {e}");
-                    errors.insert(id.clone(), format!("Couldn't be downloaded: {e}"));
+                    errors().insert(id.clone(), format!("Couldn't be downloaded: {e}"));
                 }
             }
         }
@@ -968,7 +1022,7 @@ fn search_without_safe_search(host: &str) -> bool {
 }
 
 fn fetch(url: &str) -> anyhow::Result<String> {
-    let mut resp = crate::net::agent().get(url).header("User-Agent", crate::webext::amo::USER_AGENT).call()?;
+    let mut resp = crate::net::agent().get(url).header("User-Agent", crate::webext::amo::USER_AGENT.as_str()).call()?;
     Ok(resp.body_mut().with_config().limit(LIST_MAX_SIZE).read_to_string()?)
 }
 
@@ -1206,6 +1260,74 @@ mod tests {
         });
         assert_eq!(fetched.get(), 1, "only the list that was never fetched");
         assert_eq!(again.check("adult.example"), Some(Blocked::Adult));
+    }
+
+    #[test]
+    fn sites_as_requests_have_them() {
+        assert_eq!(site_name("*.Example.com").as_deref(), Some("example.com"));
+        assert_eq!(site_name("https://www.Bücher.example/x").as_deref(), Some("xn--bcher-kva.example"));
+        assert_eq!(site_name("two words"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let p = with_password(dir.path());
+        let r = Restrictions { block_adult: false, blocked: vec!["bücher.example".into(), "*.b.example".into(), "no site".into()], ..Default::default() };
+        assert_eq!(p.set_child("Kid", Some(r)).unwrap(), ["no site"]);
+        let f = SiteFilter::new(dir.path().to_owned());
+        f.configure(p.restrictions("Kid").as_ref());
+        assert_eq!(f.check("www.xn--bcher-kva.example"), Some(Blocked::Listed));
+        assert_eq!(f.check("a.b.example"), Some(Blocked::Listed));
+        assert_eq!(f.check("c.example"), None);
+    }
+
+    #[test]
+    fn a_site_is_allowed_on_top_of_what_holds_by_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = with_password(dir.path());
+        p.set_child("Kid", Some(Restrictions { blocked: vec!["a.example".into(), "b.example".into()], ..Default::default() })).unwrap();
+        // (Changed meanwhile, from the parent's own profile.)
+        p.set_child("Kid", Some(Restrictions { plugins: true, blocked: vec!["a.example".into(), "c.example".into()], ..Default::default() })).unwrap();
+        p.allow_site("Kid", "a.example").unwrap();
+        let r = p.restrictions("Kid").unwrap();
+        assert_eq!((r.plugins, r.blocked, r.allowed), (true, vec!["c.example".to_owned()], vec!["a.example".to_owned()]));
+        p.set_child("Kid", None).unwrap();
+        assert!(p.allow_site("Kid", "a.example").is_err(), "it isn't made a child's again");
+        assert!(!p.is_child("Kid"));
+    }
+
+    #[test]
+    fn changes_at_the_same_time_all_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = with_password(dir.path());
+        std::thread::scope(|s| {
+            for i in 0..6 {
+                let p = &p;
+                s.spawn(move || p.set_child(&format!("Kid {i}"), Some(Restrictions::default())).unwrap());
+                s.spawn(move || p.record_files(vec![(format!("list{i}"), Some("x".into()))]));
+            }
+        });
+        assert_eq!((p.children().len(), p.files().unwrap().len()), (6, 6));
+        assert_eq!(p.check(), Integrity::Fine);
+    }
+
+    #[test]
+    fn with_no_list_chosen_nothing_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = SiteFilter::new(dir.path().to_owned());
+        f.configure(Some(&Restrictions { lists: vec![], ..Default::default() }));
+        assert_eq!(f.check("any.example"), None);
+        f.configure(Some(&Restrictions::default()));
+        assert_eq!(f.check("any.example"), Some(Blocked::NoLists));
+    }
+
+    /// Settings asks for it on the interface's thread while a list is fetched.
+    #[test]
+    fn the_state_is_told_while_a_list_is_on_its_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = SiteFilter::new(dir.path().to_owned());
+        f.refresh_with(&["stevenblack".to_owned()], true, &|_| {
+            assert!(f.errors.try_lock().is_ok(), "status() would wait for the download");
+            anyhow::bail!("offline")
+        });
+        assert!(f.status()[0].error.contains("offline"));
     }
 
     #[test]

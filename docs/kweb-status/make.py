@@ -74,16 +74,16 @@ INPUTS = [
     ("checkbox, radio", OK, "With `indeterminate`, groups, `required`."),
     ("color", OK, "The desktop's colour dialog. Colours with alpha or in display-p3 (`alpha`, `colorspace`) are taken as values; the dialog picks sRGB without alpha."),
     ("date, time, datetime-local, month, week", OK, "Shown in the desktop's own date and time formats, in parts that are typed, stepped with the arrow keys and cleared one by one; a calendar or clock opens with the button, with Space, and with `showPicker()`. `min` and `max` limit the calendar."),
-    ("file", PART, "Kite's file dialog, one file or several, `accept`. Not a folder (`webkitdirectory`)."),
+    ("file", OK, "Kite's file dialog, one file or several, `accept`, or a folder (`webkitdirectory`)."),
     ("submit, reset, button", OK, "Enter in a field sends its form."),
-    ("image", PART, "Sends the form with the place of the click. Without a picture it shows nothing, where its `alt` text belongs."),
+    ("image", PART, "Sends the form with the place of the click. Without a picture it shows its text."),
     ("hidden", OK, ""),
 ]
 OTHER = [
     ("`list` with `<datalist>`", PART, "`input.list` is there; suggestions are not shown under the field."),
     ("`popovertarget`, `popovertargetaction`", OK, "Since 2026-12-16, with the popover API. `popover=\"hint\"` is read as \"manual\", as in Firefox."),
-    ("`:default` on a form's default button", NO, "Matches boxes that start out ticked only."),
-    ("`autocomplete`", PART, "Read as the standard has it; kweb fills nothing in (Kite's own form fill does not reach kweb's pages yet)."),
+    ("`:default` on a form's default button", OK, "Also boxes and options that start out ticked."),
+    ("`autocomplete`", PART, "Read as the standard has it. Saved logins and addresses are filled in by Kite, as in QtWebEngine's pages."),
     ("`showPicker()`", OK, "For colour, file, date and time inputs, after something the user did."),
     ("`<select multiple>`, `<select size>`", PART, "Shown as a drop-down list that takes several, not as a list box in the page."),
 ]
@@ -147,7 +147,7 @@ w(f"{len(counted)} properties: {counted.count(OK)} supported, {counted.count(PAR
 w("")
 w("The list is every property that kweb or Chromium (QtWebEngine, Kite's other engine) knows, as the")
 w("engines themselves report them. A property kweb knows is listed as supported unless something is")
-w("known to be missing: it has not each been tested on its own. Tested, feature by feature, kweb has 69 %")
+w("known to be missing: it has not each been tested on its own. Tested, feature by feature, kweb has 73 %")
 w("of browserscore.dev (docs/kweb.md).")
 w("You can take it that a shorthand is supported where its longhands are, and the other way round.")
 w("")

@@ -105,6 +105,8 @@ struct State {
     waiting: HashMap<String, Sender<Letter>>,
     /// Whose they are.
     making: HashSet<Who>,
+    /// Those of them that are to end as soon as they are made.
+    unwanted: HashSet<Who>,
     /// Workers can be told now; until then letters stay where they are.
     ready: bool,
     /// Messages after which it is to be looked whether anything was shown.
@@ -124,6 +126,9 @@ struct Inner {
     made: Condvar,
     /// Made when there is something to subscribe to.
     bus: Mutex<Option<Bus>>,
+    /// Held while the file that has Kite started for messages is written, or taken away because
+    /// nobody expects any more.
+    keeper: Mutex<()>,
     /// Wakes the thread that takes the letters.
     wake: OwnedFd,
 }
@@ -161,11 +166,23 @@ impl Service {
         subscriptions.retain(|subscription| subscription.keys.are_whole());
         let state = State { subscriptions, ..State::default() };
         let (state, base) = (Mutex::new(state), base.to_owned());
-        let service = Service(Arc::new(Inner { browser, address, data_home, base, folder, mailbox, state, made: Condvar::new(), bus: Mutex::new(None), wake }));
+        let service = Service(Arc::new(Inner {
+            browser,
+            address,
+            data_home,
+            base,
+            folder,
+            mailbox,
+            state,
+            made: Condvar::new(),
+            bus: Mutex::new(None),
+            keeper: Mutex::new(()),
+            wake,
+        }));
         service.begin();
         // (There may be letters already.)
         service.0.wake();
-        // (It doesn't keep the service: when that is let go of, the thread ends.)
+        // (It doesn't keep the service: when that is let go of, the thread ends the next time it wakes.)
         let weak = Arc::downgrade(&service.0);
         let takes_letters = move || {
             let mut pause = None;
@@ -243,12 +260,13 @@ impl Service {
 
         let made = self.0.make(who, server_key);
 
-        // (It may have been unregistered meanwhile.)
-        let is_there = self.0.browser.is_there(who);
+        // (It may have been unregistered meanwhile, or the site may not notify any more.)
+        let is_wanted = self.0.browser.is_there(who) && self.0.browser.may_notify(who);
         let mut state = self.0.state();
         state.making.remove(who);
+        let is_wanted = !state.unwanted.remove(who) && is_wanted;
         self.0.made.notify_all();
-        if let Some(subscription) = made.as_ref().ok().filter(|_| !is_there) {
+        if let Some(subscription) = made.as_ref().ok().filter(|_| !is_wanted) {
             let gone = [subscription.clone()];
             drop(state);
             self.0.end(&gone);
@@ -293,6 +311,11 @@ impl Service {
     /// Ends the subscriptions of these; their workers are not told. (The registration is gone,
     /// or the site's data was deleted.)
     pub fn clear(&self, whose: impl Fn(&Who) -> bool) {
+        {
+            let mut state = self.0.state();
+            let making: Vec<Who> = state.making.iter().filter(|who| whose(who)).cloned().collect();
+            state.unwanted.extend(making);
+        }
         self.remove(|subscription| whose(&subscription.who));
     }
 
@@ -319,9 +342,7 @@ impl Service {
         let mut ended = Vec::new();
         let mut state = self.0.state();
         for subscription in &mut state.subscriptions {
-            if allowed.contains(&subscription.who) {
-                subscription.allowed();
-            } else if !subscription.is_over() {
+            if !allowed.contains(&subscription.who) && !subscription.is_over() {
                 subscription.revoke();
                 ended.push(subscription.clone());
             }
@@ -395,6 +416,10 @@ impl Inner {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn keeper(&self) -> MutexGuard<'_, ()> {
+        self.keeper.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn has_any(&self) -> bool {
         self.state().subscriptions.iter().any(|subscription| !subscription.is_over())
     }
@@ -459,9 +484,12 @@ impl Inner {
         if live.is_empty() {
             return;
         }
-        bus.install_keeper(&self.address, self.data_home.clone());
+        {
+            let _keeper = self.keeper();
+            live.iter().for_each(|one| drop(self.mailbox.expect(&one.token)));
+            bus.install_keeper(&self.address, self.data_home.clone());
+        }
         for one in live {
-            let _ = self.mailbox.expect(&one.token);
             let result = bus.register(&self.address.name, &one.token, &description(&one.who), one.server_key.as_deref());
             if let Err(trouble) = &result {
                 log::warn!("push: {trouble}");
@@ -480,10 +508,14 @@ impl Inner {
         if bus.distributor().is_none() {
             return Err(Trouble::NoDistributor);
         }
-        bus.install_keeper(&self.address, self.data_home.clone());
         let keys = Keys::new().ok_or_else(|| Trouble::Refused("no random numbers".into()))?;
         let token = uuid::Uuid::new_v4().to_string();
-        self.mailbox.expect(&token).map_err(|error| Trouble::Refused(error.to_string()))?;
+        {
+            // (Expected first: the end of another one takes the file away if nothing is.)
+            let _keeper = self.keeper();
+            self.mailbox.expect(&token).map_err(|error| Trouble::Refused(error.to_string()))?;
+            bus.install_keeper(&self.address, self.data_home.clone());
+        }
         let (sender, letters) = channel();
         self.state().waiting.insert(token.clone(), sender);
 
@@ -516,6 +548,7 @@ impl Inner {
                 }
                 inner.mailbox.forget(&token);
             }
+            let _keeper = inner.keeper();
             if !inner.has_any() && !PostOffice::at(&inner.base).expects_anything() {
                 bus::uninstall_keeper(&inner.address, inner.data_home.clone());
             }

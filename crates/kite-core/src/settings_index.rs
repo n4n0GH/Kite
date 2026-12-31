@@ -21,6 +21,21 @@ pub struct Entry {
     pub anchor: String,
 }
 
+/// What comes before the next statement of a line: up to a `;` that stands outside a string.
+fn statement(rest: &str) -> &str {
+    let (mut quoted, mut escaped) = (false, false);
+    for (at, c) in rest.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => return &rest[..at],
+            _ => {}
+        }
+    }
+    rest
+}
+
 /// The string literals of a line, in order (with `\"` and `\\` in them as they read).
 fn literals(line: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -70,7 +85,7 @@ fn after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     while let Some(at) = line[from..].find(key) {
         let at = from + at;
         let before = line[..at].chars().last();
-        if before.map_or(true, |c| !(c.is_alphanumeric() || c == '_')) {
+        if !before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
             return Some(&line[at + key.len()..]);
         }
         from = at + key.len();
@@ -110,7 +125,7 @@ fn entries_of(qml: &str, page: &str, anchor: Option<&str>, out: &mut Vec<Entry>)
             }
         }
         if let Some(rest) = after(line, "text:") {
-            let rest = rest.split(';').next().unwrap_or("");
+            let rest = statement(rest);
             let lits = literals(rest);
             if lits.is_empty() && !rest.trim().is_empty() && !rest.contains('}') {
                 continuing = Some(kind_of_line);
@@ -121,7 +136,7 @@ fn entries_of(qml: &str, page: &str, anchor: Option<&str>, out: &mut Vec<Entry>)
             }
         }
         if let Some(rest) = after(line, "FormData.label:") {
-            if let Some(label) = literals(rest.split(';').next().unwrap_or("")).into_iter().next() {
+            if let Some(label) = literals(statement(rest)).into_iter().next() {
                 found.push((label, "setting"));
             }
         }
@@ -204,6 +219,7 @@ mod tests {
                     : "Turn on something else first."
             }
             Hint { Layout.maximumWidth: -1; text: "A hint with \"quotes\" in it." }
+            Hint { visible: true; text: "On: this; off: \"that\"; and more." ; opacity: 1 }
             QQC2.Button { icon.name: "edit-delete"; text: "Remove Everything" }
         }
     }
@@ -232,6 +248,7 @@ mod tests {
         assert!(has("setting", "Like the system") && has("setting", "Light") && has("setting", "Dark"), "a list's choices");
         assert!(has("hint", "What this does when it is on.") && has("hint", "Turn on something else first."), "a hint over several lines");
         assert!(has("hint", "A hint with \"quotes\" in it."));
+        assert!(has("hint", "On: this; off: \"that\"; and more."), "a hint with a semicolon");
         assert!(has("setting", "Remove Everything"));
         assert!(!index.iter().any(|e| e.text.contains("Not on a page")), "a component that is no page");
         assert!(!index.iter().any(|e| e.text.contains("general.restore") || e.text == "edit-delete"), "keys and icons");

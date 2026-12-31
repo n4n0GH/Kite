@@ -42,8 +42,7 @@ pub(crate) fn spawn(config: Config) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let waker = tx.clone();
     let for_views = tx.clone();
-    // A test hook: Servo's own memory report (what each part holds), every 15 s, into
-    // this file (memory_report).
+    // A test hook: what malloc holds, every 15 s, into this file (memory_report).
     if let Some(path) = std::env::var_os("KWEB_MEMORY_REPORT") {
         let tx = tx.clone();
         let _ = std::thread::Builder::new().name("kweb-memreport".into()).spawn(move || loop {
@@ -191,9 +190,6 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     };
     let mut preferences = Preferences::default();
     preferences.dom_webrtc_enabled = script::rtc::is_on();
-    // Parts of the web platform Servo has but keeps off until they are finished. Sites
-    // of today lean on them (pictures that load when scrolled to, say), so a browser is
-    // better off with them on; `Config::enable` adds to these.
     // How many threads style and layout use: Servo's 3 has a to-do to follow the
     // processors. A quarter of them, from 3 to 6: on 24, 6 made Speedometer about 3 %
     // faster than 3 (more did no better). `KWEB_LAYOUT_THREADS=n` sets it (a test hook).
@@ -249,8 +245,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // (A canvas that is not in the page, for drawing ahead or in a worker. Servo passes
     // four fifths of the standard's tests for it.)
     preferences.dom_offscreen_canvas_enabled = true;
-    // (`window.visualViewport`: what of the page shows. There is no pinch zoom here,
-    // so it is the window's own size and place.)
+    // (`window.visualViewport`: what of the page shows. Pinched with two fingers
+    // on a touch screen it is a part of the window; else its size and place.)
     preferences.dom_visual_viewport_enabled = true;
     // `navigator.permissions` (`query()` reads the state of a permission without asking
     // for it) and `navigator.storage` (`estimate()`, `persist()`, `persisted()`): Servo
@@ -316,8 +312,6 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         net_traits::window_access::keep_in(profile);
     }
     script::downloads::set_download_sink(Box::new(crate::downloads::sink));
-    // Tooltips: told to the view only when its text changes (the script thread tells
-    // each change of the element under the pointer).
     script::load_errors::set_load_error_sink(Box::new(|id, url, certificate, reason| {
         if let Some(shared) = crate::downloads::view(id) {
             let host = Url::parse(&url).ok().and_then(|url| url.host_str().map(crate::plain_host)).unwrap_or_default();
@@ -389,7 +383,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         use script::capture::Word;
         let Some(shared) = crate::downloads::view(id) else { return };
         shared.push(match word {
-            Word::Ask { id, camera, microphone } => Event::Permission {
+            Word::Ask { id, camera, microphone, .. } => Event::Permission {
                 // (Told apart from Servo's own questions, whose answers go another way.)
                 id: CAPTURE_QUESTIONS | id,
                 what: match (camera, microphone) {
@@ -528,6 +522,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             }
         }
     }));
+    // Tooltips: told to the view only when its text changes (the script thread tells
+    // each change of the element under the pointer).
     script::tooltips::set_tooltip_sink(Box::new(|id, text| {
         static LAST: std::sync::Mutex<Vec<(servo::WebViewId, Option<String>)>> = std::sync::Mutex::new(Vec::new());
         let Some(shared) = crate::downloads::view(id) else { return };
@@ -583,6 +579,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     servo.set_delegate(Rc::new(OfNoView(core.clone())));
 
     let faults = Faults::default();
+    // A private page was closed since the last was opened.
+    let mut private_left = false;
     while let Ok(first) = rx.recv() {
         // Take all that has piled up before letting Servo work: a burst of pointer moves
         // or wake-ups costs one turn, not one each.
@@ -618,32 +616,21 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     let _ = done.send(());
                     return;
                 }
-                Cmd::MemoryReport(path) => memory_report(&servo, path),
-                Cmd::ClearData => {
+                Cmd::MemoryReport(path) => memory_report(path),
+                Cmd::Clear { cookies, storage, cache } => {
                     let sites = servo.site_data_manager();
-                    sites.clear_cookies(None);
-                    net_traits::window_access::forget(None, None);
-                    let all = StorageType::all();
-                    let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    sites.clear_site_data(&names, all);
-                    sites.clear_databases(None);
-                    script::opfs::clear(None);
-                    service_workers::clear(None);
-                    servo.network_manager().clear_cache();
-                }
-                Cmd::Clear { cookies_and_storage, cache } => {
-                    let sites = servo.site_data_manager();
-                    if cookies_and_storage {
+                    if cookies {
                         sites.clear_cookies(None);
                         if let Some(profile) = &core.config.profile_dir {
                             net::sealed::forget(profile, "cookie_jar.json");
                         }
+                    }
+                    if storage {
                         net_traits::window_access::forget(None, None);
-                        let all = StorageType::all();
-                        let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
+                        let stored = StorageType::Local | StorageType::Session;
+                        let names: Vec<String> = sites.site_data(stored).iter().map(|s| s.name()).collect();
                         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                        sites.clear_site_data(&names, all);
+                        sites.clear_site_data(&names, stored);
                         sites.clear_databases(None);
                         script::opfs::clear(None);
                         service_workers::clear(None);
@@ -668,11 +655,11 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         net::sealed::forget(&dir, "cookie_jar.json");
                     }
                 }
-                Cmd::ForgetCookiesOf { container, domains } => {
-                    let is_of_them = |domain: &str| domains.iter().any(|d| d == domain);
+                Cmd::ForgetCookiesOf { container, domains, under } => {
+                    let is_of_them = |domain: &str| crate::is_of(&domains, under, domain);
                     if !servo.site_data_manager().forget_cookies_of(container.as_deref(), &is_of_them) {
                         if let (Some(profile), Some(name)) = (&core.config.profile_dir, &container) {
-                            crate::Engine::forget_stored_cookies_of(&crate::Engine::container_dir(profile, name), &domains);
+                            crate::Engine::forget_stored_cookies_of(&crate::Engine::container_dir(profile, name), &domains, under);
                         }
                     }
                 }
@@ -713,6 +700,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                 }
                 Cmd::NewView { id, shared, width, height, scale, url, dark, private, container, foreign } => {
                     let told = shared.clone();
+                    // (The last page there was may still have written something as it was closed.)
+                    if private && std::mem::take(&mut private_left) {
+                        guarded(&faults, "forgetting what was private", || forget_private(&servo));
+                    }
                     let opened =
                         guarded(&faults, "opening a view", || core.open(&servo, id, shared, width, height, scale, &url, dark, private, container, foreign));
                     if opened.is_none() {
@@ -721,7 +712,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                 }
                 Cmd::View(id, ViewCmd::Close) => {
                     let closed = core.pages.borrow_mut().remove(&id);
-                    let close = |page: Page| {
+                    let mut close = |page: Page| {
                         // (Its script may stand in a dialog, or be caught in a loop of them:
                         // its thread, which other pages may be on, would never end.)
                         dismiss_dialogs(&page.webview, &page.controls, &page.shared);
@@ -732,10 +723,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         servo::view_places::forget(page.webview.id());
                         // The last private view: what private browsing kept goes with it.
                         if page.private && !core.pages.borrow().values().any(|other| other.private) {
-                            servo.site_data_manager().clear_private_data();
-                            net_traits::window_access::forget_private();
-                            service_workers::clear_private();
-                            script::opfs::clear_private();
+                            forget_private(&servo);
+                            private_left = true;
                         }
                     };
                     if let Some(page) = closed {
@@ -757,6 +746,15 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         }
         guarded(&faults, "the engine's turn", || servo.spin_event_loop());
     }
+}
+
+/// Clears what private browsing kept.
+fn forget_private(servo: &Servo) {
+    servo.site_data_manager().clear_private_data();
+    net_traits::window_access::forget_private();
+    service_workers::clear_private();
+    script::opfs::clear_private();
+    crate::foreign::forget();
 }
 
 impl Core {
@@ -834,7 +832,8 @@ impl Core {
             painting => painting,
         };
         let Some((context, handoff)) = new_context(width, height, painting) else {
-            shared.push(Event::Crashed("kweb could not make a surface to paint on".into()));
+            // (Not `Crashed`: loading again would find no view here.)
+            shared.push(Event::PaintingLost("kweb could not make a surface to paint on".into()));
             return;
         };
         let context = crate::clock::Clocked::wrap(context, shared.clone());
@@ -1102,6 +1101,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             webview.resize(PhysicalSize::new(width, height));
         }
         ViewCmd::Place(x, y) => servo::view_places::set(webview.id(), x, y),
+        ViewCmd::Held(modifiers, buttons) => webview.set_held(modifiers, buttons),
         ViewCmd::MouseMove(x, y) => {
             shared.drags.lock().unwrap_or_else(|e| e.into_inner()).pointer = (x, y);
             webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(at(x, y))));
@@ -1386,7 +1386,8 @@ fn print(webview: &WebView, shared: &Arc<Shared>, controls: &Controls, asked: Op
         let error = match file.recv_timeout(PRINT_WAIT) {
             Ok(Ok(pdf)) => std::fs::write(&path, pdf).err().map(|error| error.to_string()),
             Ok(Err(error)) => Some(error),
-            Err(_) => Some("the page is not there any more".into()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(format!("the page didn't answer in {} seconds", PRINT_WAIT.as_secs())),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Some("the page is not there any more".into()),
         };
         if let Some(error) = &error {
             log::warn!("kweb: a page could not be printed: {error}");
@@ -1850,13 +1851,13 @@ impl WebViewDelegate for Delegate {
         self.core.ask(load, page.as_ref().map_or("", |url| url.as_str()), self.id, private, Some(self.shared.clone()));
     }
 
-    /// What a page asks the user for. (What kweb has nothing behind yet is refused.)
     fn request_protocol_handler(&self, _: WebView, registration: servo::protocol_handler::ProtocolHandlerRegistration, request: servo::AllowOrDenyRequest) {
         // (Refused for Servo, which would keep it nowhere: the browser keeps it.)
         self.shared.push(Event::ProtocolHandler { scheme: registration.scheme, url: registration.url.as_str().replace("%25s", "%s") });
         request.deny();
     }
 
+    /// What a page asks the user for. (What kweb has nothing behind yet is refused.)
     fn request_permission(&self, _: WebView, request: servo::PermissionRequest) {
         let what = match request.feature() {
             servo::PermissionFeature::ScreenWakeLock(_) => crate::Permission::KeepScreenOn,
@@ -2048,17 +2049,17 @@ impl WebViewDelegate for Delegate {
     }
 
     fn show_console_message(&self, _: WebView, level: ConsoleLogLevel, message: String) {
-        // What a script world says comes this way too, marked by the engine.
-        if let Some(message) = message.strip_prefix(script::world_message_prefix()) {
-            if let Ok(serde_json::Value::Object(m)) = serde_json::from_str(message) {
-                let text = |key: &str| m.get(key).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        // What a script world says comes this way too. (Checked already: the document is one of
+        // the process's it is from, at that address, and at the top if it says so.)
+        if let Some(said) = servo::WorldMessage::read(&message) {
+            if let Some(said) = said {
                 self.shared.push(Event::Message {
-                    world: m.get("world").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                    top: m.get("top").and_then(|v| v.as_bool()).unwrap_or(false),
-                    document: text("document"),
-                    url: text("url"),
-                    level: text("level"),
-                    text: text("text"),
+                    world: said.world,
+                    top: said.top,
+                    document: said.document.to_owned(),
+                    url: said.url.to_owned(),
+                    level: said.level.to_owned(),
+                    text: said.text.to_owned(),
                 });
             }
             return;
@@ -2283,7 +2284,7 @@ impl servo::protocol_handler::ProtocolHandler for OwnScheme {
 /// (Test hook) What malloc holds (glibc's mallinfo2: in use, free but kept, mapped
 /// apart), into `path`. (Servo's own memory report assumes jemalloc's answers for its
 /// blocks; under glibc's malloc it reads nonsense and faults, so it isn't asked.)
-fn memory_report(_servo: &Servo, path: std::path::PathBuf) {
+fn memory_report(path: std::path::PathBuf) {
     #[repr(C)]
     #[derive(Default)]
     struct MallInfo2 {

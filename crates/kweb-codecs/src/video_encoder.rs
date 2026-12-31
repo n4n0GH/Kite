@@ -70,7 +70,8 @@ pub struct VideoEncoder {
     settings: VideoEncoderSettings,
     name: VideoName,
     encoder: &'static str,
-    /// None before the first picture, and after a flush: encoders end with one.
+    /// None before the first picture, and after a flush that had something to bring out:
+    /// encoders end with one.
     line: Option<Line>,
     /// What is known to the page.
     config: Option<CodedConfig>,
@@ -430,6 +431,7 @@ impl VideoEncoder {
         let mut coded = Vec::new();
         if given.key && layers > 1 {
             coded = self.drain()?;
+            self.line = None;
         }
         if self.line.is_none() {
             self.line = Some(self.start()?);
@@ -478,7 +480,7 @@ impl VideoEncoder {
         Ok(coded)
     }
 
-    /// What is held back. The next picture will be a key frame.
+    /// What is held back. If anything was, the next picture will be a key frame.
     pub fn drain(&mut self) -> Result<Vec<Coded>, Trouble> {
         let Some(line) = self.line.take() else { return Ok(Vec::new()) };
         // (All is out already as a rule, since none looks ahead. An encoder that is told of an end
@@ -619,7 +621,7 @@ fn colorimetry(space: &ColorSpace, format: PixelFormat) -> String {
         Some(Primaries::Bt470bg) => 3,
         Some(Primaries::Smpte170m) => 4,
         Some(Primaries::Bt2020) => 7,
-        Some(Primaries::Smpte432) => 9,
+        Some(Primaries::Smpte432) => 11,
         Some(Primaries::Bt709) | None => 1,
     };
     let known = [(2, 3, 5, 1, "bt709"), (1, 1, 7, 1, "sRGB"), (2, 4, 16, 4, "bt601")];

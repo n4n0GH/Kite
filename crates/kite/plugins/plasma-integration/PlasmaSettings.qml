@@ -19,9 +19,9 @@ ColumnLayout {
 
     SettingsSectionHeader { text: "Desktop" }
     SettingsForm {
-        Setting { Kirigami.FormData.label: "Media:"; text: "Control what's playing from the desktop"; key: "mediaControls" }
+        Setting { id: media; Kirigami.FormData.label: "Media:"; text: "Control what's playing from the desktop"; key: "mediaControls" }
         SettingsHint { text: "With Plasma's media controls, media keys, and paired devices. Pages already open need a reload." }
-        Setting { text: "Show its picture there"; key: "mediaPictures"; enabled: !!root.app.pluginSetting(root.plugin, "mediaControls") }
+        Setting { text: "Show its picture there"; key: "mediaPictures"; enabled: media.checked }
         SettingsHint { text: "A video's still or an album's cover, where the page names one. Kite downloads it for the desktop." }
         Setting { Kirigami.FormData.label: "Downloads:"; text: "Show downloads in the notification area"; key: "downloads" }
         Setting { Kirigami.FormData.label: "Sharing:"; text: "Send pages and links to devices with KDE Connect"; key: "kdeConnect" }

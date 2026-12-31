@@ -16,6 +16,8 @@ const APP_ID: &str = "Kite";
 /// limit it is the bus's, two minutes for each service: one that is started for the
 /// question and hangs, or ends without a word, is waited for that long.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(25);
+/// How long an open wallet may take to answer.
+const OPEN_ANSWER_WAIT: Duration = Duration::from_secs(10);
 const SERVICES: [(&str, &str); 2] = [("org.kde.kwalletd6", "/modules/kwalletd6"), ("org.kde.kwalletd5", "/modules/kwalletd5")];
 
 // ---- QDataStream encoding of QMap<QString, QString> -------------------------
@@ -75,7 +77,9 @@ fn bus() -> anyhow::Result<Connection> {
     if let Ok(address) = std::env::var("KITE_TEST_WALLET_BUS") {
         return Ok(zbus::block_on(zbus::connection::Builder::address(address.as_str()).build())?);
     }
-    Ok(zbus::block_on(kite_bus::session())?)
+    // (Opening the wallet asks the user for its password: that may take its time.)
+    const PASSWORD_WAIT: Duration = Duration::from_secs(60 * 60);
+    Ok(zbus::block_on(kite_bus::connect(kite_bus::Bus::Session, |builder| builder.method_timeout(PASSWORD_WAIT)))?)
 }
 
 /// Asks the wallet's service, and waits for as long as that takes.
@@ -147,9 +151,18 @@ impl KWallet {
         Err(last_err)
     }
 
+    /// Asks the open wallet. Nobody has to be asked for that any more, so the answer is
+    /// waited for only so long: the interface's thread asks, too.
     fn call<R: for<'d> serde::Deserialize<'d> + zbus::Type>(&self, method: &str, body: &(impl serde::Serialize + zbus::DynamicType)) -> anyhow::Result<R> {
-        let m = ask(&self.conn, (self.service, self.path), method, body)?;
-        Ok(m.body().deserialize()?)
+        let question = self.conn.call_method(Some(self.service), self.path, Some("org.kde.KWallet"), method, body);
+        match zbus::block_on(kite_bus::within(OPEN_ANSWER_WAIT, question)) {
+            Some(answer) => Ok(answer?.body().deserialize()?),
+            None => anyhow::bail!("KDE Wallet didn't answer"),
+        }
+    }
+
+    pub fn has_entry(&self, key: &str) -> anyhow::Result<bool> {
+        self.call("hasEntry", &(self.handle, self.folder, key, APP_ID))
     }
 
     /// All entries of the folder: key -> field map.
@@ -182,7 +195,7 @@ impl KWallet {
 
     /// A password entry of the folder; None when there is none.
     pub fn read_password(&self, key: &str) -> anyhow::Result<Option<String>> {
-        if !self.call::<bool>("hasEntry", &(self.handle, self.folder, key, APP_ID))? {
+        if !self.has_entry(key)? {
             return Ok(None);
         }
         Ok(Some(self.call::<String>("readPassword", &(self.handle, self.folder, key, APP_ID))?))
@@ -196,9 +209,14 @@ impl KWallet {
         Ok(())
     }
 
+    /// Removes an entry. One that is gone already is fine.
     pub fn remove(&self, key: &str) -> anyhow::Result<()> {
-        let _: i32 = self.call("removeEntry", &(self.handle, self.folder, key, APP_ID))?;
-        Ok(())
+        match self.call::<i32>("removeEntry", &(self.handle, self.folder, key, APP_ID))? {
+            0 => Ok(()),
+            // (-1: the wallet isn't open any more. Others: this entry couldn't be removed.)
+            rc if rc != -1 && !self.has_entry(key)? => Ok(()),
+            rc => anyhow::bail!("KWallet refused to remove the entry ({rc})"),
+        }
     }
 }
 

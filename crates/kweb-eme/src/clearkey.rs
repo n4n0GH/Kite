@@ -27,14 +27,12 @@ pub enum Refusal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStatus {
     Usable,
-    Released,
 }
 
 impl KeyStatus {
     pub fn name(self) -> &'static str {
         match self {
             Self::Usable => "usable",
-            Self::Released => "released",
         }
     }
 }

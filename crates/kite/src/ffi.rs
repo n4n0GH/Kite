@@ -120,11 +120,8 @@ unsafe fn s(p: &*const c_char) -> &str {
 extern "C" {
     fn kite_cpp_set_cookie(json: *const c_char);
     fn kite_cpp_delete_cookie(json: *const c_char);
-    fn kite_cpp_delete_all_cookies() -> std::ffi::c_int;
-    fn kite_cpp_clear_http_cache() -> std::ffi::c_int;
     fn kite_cpp_hook_main_profiles();
     fn kite_cpp_apply_dns(mode: std::ffi::c_int, server: *const c_char);
-    fn kite_cpp_delete_cookies_of(hosts_json: *const c_char);
     fn kite_cpp_hook_container_profiles();
     fn kite_cpp_qwebchannel_js() -> *const c_char;
     fn kite_cpp_file_name_filters(accepted_json: *const c_char) -> *const c_char;
@@ -239,7 +236,7 @@ pub unsafe extern "C" fn kite_favicon_ready(page_url: *const c_char, png: *const
                 return;
             }
             let png = std::slice::from_raw_parts(png, len);
-            if let Err(e) = kite_core::favicons::save(&app().shared.db(), s(&page_url), png) {
+            if let Err(e) = app().shared.save_icon(s(&page_url), png) {
                 log::warn!("saving favicon for {}: {e}", s(&page_url));
             }
         }
@@ -268,26 +265,6 @@ pub fn all_cookies() -> Vec<serde_json::Value> {
     serde_json::from_str(unsafe { s(&kite_cpp_all_cookies()) }).unwrap_or_default()
 }
 
-pub fn delete_all_cookies() {
-    // (QtWebEngine not started this run: its cookie database, if not sealed.)
-    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
-    if unsafe { kite_cpp_delete_all_cookies() } == 0 {
-        crate::containers::remove_main_files(&["Cookies", "Cookies-journal"]);
-    }
-    crate::sealed::clear("");
-    // (kweb keeps its own: cookies with the storage of the sites, as Firefox clears them.)
-    #[cfg(feature = "kweb")]
-    crate::kwebview::clear(true, false);
-}
-pub fn clear_http_cache() {
-    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
-    if unsafe { kite_cpp_clear_http_cache() } == 0 {
-        crate::containers::remove_main_cache();
-    }
-    #[cfg(feature = "kweb")]
-    crate::kwebview::clear(false, true);
-}
-
 pub fn site_of(host: &str) -> String {
     let Ok(host) = CString::new(host) else { return String::new() };
     // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `host`
@@ -296,9 +273,26 @@ pub fn site_of(host: &str) -> String {
     unsafe { s(&kite_cpp_site_of(host.as_ptr())).to_owned() }
 }
 
+/// Whether the `QApplication` has been made. (Qt takes the thread of its first object for its
+/// main one: had a thread of Kite's been first, the start would wait for it for good.)
+static QT_IS_THERE: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// C++ (`kite_bootstrap`), once the `QApplication` has been made.
+#[no_mangle]
+pub extern "C" fn kite_qt_is_there() {
+    *QT_IS_THERE.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    QT_IS_THERE.1.notify_all();
+}
+
 /// The system's proxy for `url` ("http://host:port", "socks5h://…"), "" for none. From any
-/// thread but the one that draws: it may take its time.
+/// thread but the one that draws: it may take its time, and waits for Qt while Kite starts.
 pub fn system_proxy(url: &str) -> String {
+    let there = QT_IS_THERE.0.lock().unwrap_or_else(|e| e.into_inner());
+    let (there, _) = QT_IS_THERE.1.wait_timeout_while(there, std::time::Duration::from_secs(60), |there| !*there).unwrap_or_else(|e| e.into_inner());
+    if !*there {
+        return String::new();
+    }
+    drop(there);
     let Ok(url) = CString::new(url) else { return String::new() };
     // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `url` is
     // a NUL-terminated CString that lives through the call; the string it gives back is C++'s,
@@ -382,9 +376,8 @@ pub fn engine_version() -> String {
     unsafe { format!("QtWebEngine {} (Chromium {})", s(&kite_cpp_webengine_version()), s(&kite_cpp_chromium_version())) }
 }
 
-/// What the About box says about the engine.
-/// What Kite is built on, for the About dialog: kweb's parts when it's built in (and
-/// which engine shows pages, by the setting), and QtWebEngine's.
+/// What Kite is built on, for the About dialog: kweb's parts (and which engine shows
+/// pages, by the setting), and QtWebEngine's.
 pub fn engine_info() -> String {
     // SAFETY: functions of Kite's C++ (`cpp/`), with the C signatures declared above; they
     // give back Qt's static version strings.
@@ -394,22 +387,18 @@ pub fn engine_info() -> String {
             format!("Chromium {}, security fixes up to {}", s(&kite_cpp_chromium_version()), s(&kite_cpp_chromium_security_patch())),
         )
     };
-    #[cfg(feature = "kweb")]
     {
         let (servo, spidermonkey, pdfjs) = kweb::engine_versions();
         let mut parts = format!("Servo {servo} · SpiderMonkey {spidermonkey}");
         if !pdfjs.is_empty() {
             parts.push_str(&format!(" · pdf.js {pdfjs}"));
         }
-        let on = app().shared.settings().get("engine.kweb").as_bool().unwrap_or(false);
-        return if on {
+        if app().shared.settings().get_bool("engine.kweb") {
             format!("Rendering engine: kweb\n{parts}\nExtension pages and sites kept on it: {qt}\n{chromium}")
         } else {
             format!("Rendering engine: {qt}\n{chromium}\nkweb, off in Settings: {parts}")
-        };
+        }
     }
-    #[allow(unreachable_code)]
-    format!("Rendering engine: {qt}\n{chromium}")
 }
 
 pub fn qwebchannel_js() -> &'static str {
@@ -597,7 +586,8 @@ pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, Strin
             "blocked" => (200, "text/html".into(), blocked_page(&web_address(&query_param(url, "url")), &query_param(url, "why")).into_bytes()),
             // Every setting. It holds what's needed to change them, so no web page gets it.
             // (Not in a child's profile that may not change settings.)
-            "config" if from_kite && !app().parental.allows(kite_core::parental::Permission::Settings) => {
+            // The welcome page sets a whole level of them at once.
+            "config" | "welcome" if !app().parental.allows(kite_core::parental::Permission::Settings) => {
                 let html = "<!DOCTYPE html><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><title>Settings are locked</title><body style=\"font:15px/1.5 system-ui,sans-serif;max-width:38em;margin:12vh auto;padding:0 1.5em\"><h1 style=\"font-size:1.5em;font-weight:600\">Settings are locked</h1><p>This is a child's profile. A parent can unlock its settings in Settings → Parental Controls.</p>";
                 (200, "text/html".into(), html.as_bytes().to_vec())
             }
@@ -633,7 +623,7 @@ pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, Strin
     let rt = app().runtime();
     // (In a private window, only an extension allowed there is: to the others' files
     // and pages a private tab is as if they weren't installed.)
-    let Some(ext) = rt.registry.by_uuid(uuid).filter(|e| e.info.enabled && (!in_private || e.runs_in_private())) else {
+    let Some(ext) = rt.running_at(uuid, in_private) else {
         return (404, "text/plain".into(), b"Extension not found".to_vec());
     };
     // Same-extension or browser-initiated loads may load anything; other
@@ -647,8 +637,12 @@ pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, Strin
             return (403, "text/plain".into(), vec![]);
         }
         let token = rt.token_of(&ext.info.id).unwrap_or("").to_owned();
-        let firefox_ua = app().shared.settings().get_bool("extensions.firefoxUserAgent").then_some(kite_core::util::FIREFOX_USER_AGENT);
-        return (200, "application/javascript".into(), scripts::page_api_js(ext, &token, qwebchannel_js(), rt.blocking.port(), firefox_ua).into_bytes());
+        let firefox_ua = app().shared.settings().get_bool("extensions.firefoxUserAgent").then(kite_core::util::firefox_user_agent_now);
+        return (
+            200,
+            "application/javascript".into(),
+            scripts::page_api_js(ext, &token, qwebchannel_js(), rt.blocking.port(), firefox_ua.as_deref(), in_private).into_bytes(),
+        );
     }
     if path == scripts::BACKGROUND_PAGE {
         // Kite's to load, once: in a frame of some site it would be a second copy of the
@@ -746,7 +740,7 @@ pub unsafe extern "C" fn kite_rpc(
             };
             let (ext_id, base) = {
                 let rt = app().runtime();
-                match rt.registry.by_uuid(u.host_str().unwrap_or("")).filter(|e| e.info.enabled && (in_private == 0 || e.runs_in_private())) {
+                match rt.running_at(u.host_str().unwrap_or(""), in_private != 0) {
                     Some(e) => (e.info.id.clone(), e.base_url()),
                     None => {
                         *status = 404;
@@ -933,12 +927,16 @@ pub(crate) fn ask_web_request_listeners(request: &PageRequest) -> ListenersSay {
     ListenersSay::Nothing
 }
 
-/// Page loads onNavigationRequested went through, to not ask extensions twice.
-static DECIDED_PAGE_LOADS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Page loads onNavigationRequested went through, to not ask extensions twice, and when.
+/// (One that never reached the interceptor doesn't stay: a later load of that address
+/// would pass without a look at the lists and limits as they are then.)
+static DECIDED_PAGE_LOADS: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+const DECIDED_LASTS: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn take_decided_page_load(url: &str) -> bool {
     let mut decided = DECIDED_PAGE_LOADS.lock().unwrap_or_else(|e| e.into_inner());
-    match decided.iter().position(|u| u == url) {
+    decided.retain(|(_, at)| at.elapsed() < DECIDED_LASTS);
+    match decided.iter().position(|(u, _)| u == url) {
         Some(i) => {
             decided.remove(i);
             true
@@ -1011,11 +1009,8 @@ pub fn page_load_redirect(url: &str, in_private: bool, tab: i64, redirect_here: 
         }
         ListenersSay::Nothing => {
             let mut decided = DECIDED_PAGE_LOADS.lock().unwrap_or_else(|e| e.into_inner());
-            // (A load that never reached the interceptor stays here: this keeps them few.)
-            if decided.len() >= 64 {
-                decided.remove(0);
-            }
-            decided.push(url.to_owned());
+            decided.retain(|(_, at)| at.elapsed() < DECIDED_LASTS);
+            decided.push((url.to_owned(), std::time::Instant::now()));
             String::new()
         }
     }
@@ -1089,23 +1084,27 @@ pub unsafe extern "C" fn kite_intercept(
                     }
                 }
                 let rt = a.runtime();
-                match rt.dnr_check(url, if initiator.is_empty() { first_party } else { initiator }, method, rtype, in_private) {
+                // What the request goes out with if nothing below has a say.
+                let mut goes = String::new();
+                match rt.dnr_check(url, first_party, initiator, method, rtype, in_private) {
                     kite_core::webext::dnr::Outcome::Block => return "block".into(),
                     kite_core::webext::dnr::Outcome::Redirect(u) => return format!("redirect:{u}"),
-                    kite_core::webext::dnr::Outcome::Headers(h) => return format!("headers:{}", serde_json::to_string(&h).unwrap_or_default()),
+                    kite_core::webext::dnr::Outcome::Headers(h) => goes = format!("headers:{}", serde_json::to_string(&h).unwrap_or_default()),
                     kite_core::webext::dnr::Outcome::None => {}
                 }
                 // An extension like uBlock Origin does the content blocking.
                 if rt.content_blocker_for(in_private).is_some() {
-                    return String::new();
+                    return goes;
                 }
                 drop(rt);
-                match a.adblock.check(url, first_party, rtype) {
+                // (A frame's requests are the frame's, by its site: "null" says nothing of it.)
+                let source = if initiator.starts_with("http") { initiator } else { first_party };
+                match a.adblock.check_in_page(url, source, first_party, rtype, in_private) {
                     kite_core::adblock::Verdict::Block => "block".into(),
                     kite_core::adblock::Verdict::Redirect(r) if r.starts_with("http") => format!("redirect:{r}"),
                     // adblock redirect resources are data: URLs
                     kite_core::adblock::Verdict::Redirect(r) => stand_in(&r, rtype),
-                    kite_core::adblock::Verdict::Allow => String::new(),
+                    kite_core::adblock::Verdict::Allow => goes,
                 }
             })();
             // This runs on the UI thread: anything slow here stutters the UI and video.
@@ -1181,7 +1180,6 @@ fn apply_dns_if(always: bool) {
         _ => 0,
     };
     // (kweb's own lookups, whatever QtWebEngine is told.)
-    #[cfg(feature = "kweb")]
     if always {
         crate::kwebview::dns_changed(&s);
     }
@@ -1229,27 +1227,23 @@ pub fn hook_main_profiles() {
     unsafe { kite_cpp_hook_main_profiles() }
 }
 
-/// Delete the cookies of the sites set to "until Kite closes".
-/// Those of these hosts and the names under them.
+/// Deletes the cookies of these hosts and the names under them, outside containers (in
+/// kweb with what else the sites stored).
 pub fn delete_cookies_of(hosts: &[String]) {
-    let c = CString::new(serde_json::to_string(hosts).unwrap_or_default()).unwrap_or_default();
-    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `c` is a
-    // NUL-terminated CString that lives through the call.
-    unsafe { kite_cpp_delete_cookies_of(c.as_ptr()) }
-    crate::sealed::remove_hosts("", hosts);
-    #[cfg(feature = "kweb")]
+    if hosts.is_empty() {
+        return;
+    }
+    crate::containers::forget_in_webengine(None, hosts, true);
     crate::kwebview::clear_sites(hosts.to_vec());
 }
 
+/// Deletes the cookies of the sites set to "until Kite closes", in containers too.
 pub fn delete_session_cookies() {
     let hosts = app().privacy.session_cookie_hosts();
-    let c = CString::new(serde_json::to_string(&hosts).unwrap_or_default()).unwrap_or_default();
-    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `c` is a
-    // NUL-terminated CString that lives through the call.
-    unsafe { kite_cpp_delete_cookies_of(c.as_ptr()) }
-    crate::sealed::remove_hosts("", &hosts);
-    #[cfg(feature = "kweb")]
-    crate::kwebview::clear_sites(hosts);
+    delete_cookies_of(&hosts);
+    for id in crate::browser::container_ids() {
+        crate::containers::forget_cookies_of(Some(&id), hosts.clone(), true);
+    }
 }
 
 /// Send the Global Privacy Control header ("privacy.globalPrivacyControl").
@@ -1306,7 +1300,7 @@ pub unsafe extern "C" fn kite_user_agent_for(url: *const c_char) -> KiteBuf {
                 return KiteBuf::from_vec(kite_core::webext::amo::USER_AGENT.as_bytes().to_vec());
             }
             if kite_core::util::is_google_sign_in(url) && app().shared.settings().get_bool("web.googleSignIn") {
-                return KiteBuf::from_vec(kite_core::util::FIREFOX_USER_AGENT.as_bytes().to_vec());
+                return KiteBuf::from_vec(kite_core::util::firefox_user_agent_now().into_bytes());
             }
             if url.starts_with("http") {
                 if let Some(ua) = global_user_agent() {
@@ -1323,7 +1317,8 @@ pub unsafe extern "C" fn kite_user_agent_for(url: *const c_char) -> KiteBuf {
 pub fn global_user_agent() -> Option<String> {
     let ua = app().shared.settings().get_str("web.userAgent");
     let ua = ua.trim();
-    (!ua.is_empty() && ua != kite_core::util::QTWEBENGINE_USER_AGENT && ua != kite_core::util::SERVO_USER_AGENT).then(|| ua.to_owned())
+    (!ua.is_empty() && ua != kite_core::util::QTWEBENGINE_USER_AGENT && ua != kite_core::util::SERVO_USER_AGENT)
+        .then(|| kite_core::util::current_user_agent(ua))
 }
 
 fn query_param(url: &str, name: &str) -> String {
@@ -1580,11 +1575,19 @@ fn create_child_profile(name: &str, password: &str) -> anyhow::Result<()> {
         anyhow::bail!("The password needs at least {} characters.", kite_core::parental::MIN_PASSWORD);
     }
     profiles.create(name)?;
-    if !parental.has_password() {
-        parental.set_password("", password)?;
+    let done = (|| {
+        if !parental.has_password() {
+            parental.set_password("", password)?;
+        }
+        parental.set_child(name, Some(Default::default()))
+    })();
+    if let Err(e) = done {
+        // (It would be one without limits.)
+        let _ = profiles.delete(name);
+        return Err(e);
     }
     PARENT_PRESENT.store(true, std::sync::atomic::Ordering::Relaxed);
-    parental.set_child(name, Some(Default::default()))
+    Ok(())
 }
 
 fn error_buf(r: anyhow::Result<()>) -> KiteBuf {
@@ -1679,12 +1682,11 @@ pub unsafe extern "C" fn kite_profile_chosen(name: *const c_char) {
             let pass =
                 parental().filter(|p| PARENT_PRESENT.load(std::sync::atomic::Ordering::Relaxed) && p.needs_password(Some(name))).and_then(|p| p.grant_pass());
             if PICK_OPENS.load(std::sync::atomic::Ordering::Relaxed) {
-                if let Some(exe) = crate::own_executable() {
-                    let mut start = std::process::Command::new(exe);
-                    start.args(["--profile", name]);
+                if let Some(mut start) = crate::another_kite(&["--profile", name]) {
                     if let Some(pass) = pass {
                         start.env(kite_core::parental::PASS_VARIABLE, pass);
                     }
+                    // (Not waited for: the picker ends here.)
                     let _ = start.spawn();
                 }
             } else {

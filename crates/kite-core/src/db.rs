@@ -39,10 +39,31 @@ CREATE TABLE IF NOT EXISTS site_settings (
 CREATE UNIQUE INDEX IF NOT EXISTS site_settings_serveruniqueindex ON site_settings (server);
 "#;
 
+/// The profile's database. One that is damaged is kept under another name
+/// (`util::set_aside`), and a new one is begun: Kite couldn't start with it.
 pub fn open(path: &Path) -> anyhow::Result<Connection> {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    match open_as_it_is(path) {
+        Err(e) if e.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()).is_some_and(|c| matches!(c, DatabaseCorrupt | NotADatabase)) => {
+            anyhow::ensure!(crate::util::set_aside(path, &e.to_string()), e);
+            // (What was still to be written into it: no part of the new one.)
+            for rest in ["-wal", "-shm"] {
+                let mut name = path.as_os_str().to_owned();
+                name.push(rest);
+                let _ = std::fs::remove_file(name);
+            }
+            open_as_it_is(path)
+        }
+        opened => opened,
+    }
+}
+
+fn open_as_it_is(path: &Path) -> anyhow::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // (What is deleted is overwritten: history that was cleared can't be read from the file.)
+    conn.pragma_update(None, "secure_delete", "ON")?;
     conn.execute_batch(SCHEMA)?;
     upgrade(&conn)?;
     Ok(conn)
@@ -81,6 +102,19 @@ pub fn open_in_memory() -> anyhow::Result<Connection> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_damaged_database_is_kept_and_a_new_one_begun() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("browsedata.db");
+        let broken = "this is no database, and it is long enough to be looked at as one. ".repeat(20);
+        std::fs::write(&path, &broken).unwrap();
+        let db = super::open(&path).unwrap();
+        crate::history::add_visit(&db, "https://a.example/", "").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("browsedata.db.damaged")).unwrap(), broken);
+        // One that can't be opened for another reason isn't put away.
+        assert!(super::open(&dir.path().join("no/such/folder/browsedata.db")).is_err());
+    }
+
     /// A profile's database from before Kite's own columns (as Falkon, or an older Kite,
     /// left it) is brought up to date when opened, its rows kept; opening it again
     /// changes nothing.

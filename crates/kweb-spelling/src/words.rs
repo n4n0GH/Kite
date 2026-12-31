@@ -105,6 +105,8 @@ fn add_words(piece: &str, start: u32, words: &mut Vec<Word>) {
         }
         first = last + 1;
     }
+    // (Counted on from word to word: from the beginning each time, a long text takes minutes.)
+    let mut counted = (0, start);
     for ((byte, word), joined) in found.into_iter().zip(joined) {
         // (An apostrophe may be a quotation mark.)
         let quoted = word.len() - word.trim_start_matches(['\'', '’']).len();
@@ -115,8 +117,10 @@ fn add_words(piece: &str, start: u32, words: &mut Vec<Word>) {
         if !word.chars().any(char::is_alphabetic) {
             continue;
         }
-        let from = start + piece[..byte].chars().count() as u32;
-        words.push(Word { at: from..from + word.chars().count() as u32, text: plain(word), joined });
+        let from = counted.1 + piece[counted.0..byte].chars().count() as u32;
+        let to = from + word.chars().count() as u32;
+        counted = (byte + word.len(), to);
+        words.push(Word { at: from..to, text: plain(word), joined });
     }
 }
 
@@ -135,6 +139,14 @@ mod tests {
         assert_eq!(texts("naïve Straße überall"), ["naïve", "Straße", "überall"]);
         assert_eq!(texts("the end.Next line"), ["the", "line"]);
         assert_eq!(texts("hELLO GitHub iPhone"), ["hELLO"]);
+    }
+
+    /// (Counted from the beginning for each word, this takes minutes.)
+    #[test]
+    fn a_long_text_without_spaces() {
+        let text = "ähm,".repeat(75_000);
+        let words = words(&text);
+        assert!(words.len() == 75_000 && words.iter().enumerate().all(|(at, word)| word.at == (at as u32 * 4..at as u32 * 4 + 3)));
     }
 
     #[test]

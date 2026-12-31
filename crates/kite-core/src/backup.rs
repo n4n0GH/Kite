@@ -42,6 +42,8 @@ fn belongs_here(key: &str, value: &Value) -> bool {
         || key == "downloads.directory"
         || key == "downloads.saveAsFolder"
         || key == "browsing.safeBrowsingKey"
+        // Which installation of a plugin was turned on, here (`Plugin::installation`).
+        || key.starts_with("plugins.") && key.ends_with(".installation")
         // Whether this profile has seen its welcome page.
         || key == "general.welcome"
         // A program on this machine, started with every download: like the folder they
@@ -78,7 +80,7 @@ pub fn parse(text: &str) -> anyhow::Result<Backup> {
         LoadAction::Url(u) | LoadAction::Name(u) => u,
         _ => String::new(),
     };
-    let goes_somewhere = |v: &Value| v.as_str().is_none_or(|u| u.starts_with("kite:") || is_web(&completed(u)));
+    let goes_somewhere = |v: &Value| v.as_str().is_none_or(|u| u.starts_with("kite:") || u == "about:blank" || is_web(&completed(u)));
     backup.settings.retain(|k, v| !matches!(k.as_str(), "general.homepage" | "general.newTabPage") || goes_somewhere(v));
     backup.search_engines.retain(|e| is_web(&e.url) && (e.suggestions_url.is_empty() || is_web(&e.suggestions_url)));
     Ok(backup)
@@ -114,6 +116,32 @@ pub fn cautions(backup: &Backup) -> Vec<String> {
     if !granted.is_empty() {
         out.push(format!("It lets these sites send notifications, see your location, use MIDI devices or open links of some kinds: {}.", granted.join(", ")));
     }
+    let scripted: Vec<&str> = backup.site_settings.iter().filter(|s| !s.settings.js.is_empty()).map(|s| s.host.as_str()).collect();
+    if !scripted.is_empty() {
+        out.push(format!("It adds scripts that will run on {}. Those can read and change what you do there.", scripted.join(", ")));
+    }
+    // (The user's own rules are trusted: they can put scripts into pages and rewrite them.)
+    if !text("adblock.customRules").trim().is_empty() {
+        out.push("It adds rules of its own for the content blocker. Those can change what any site shows you, and what runs there.".into());
+    }
+    let list =
+        |v: Option<&Value>| -> Vec<String> { v.and_then(Value::as_array).into_iter().flatten().filter_map(|l| Some(l["url"].as_str()?.to_owned())).collect() };
+    let known = list(defaults().get("adblock.subscriptions"));
+    let lists: Vec<String> = list(backup.settings.get("adblock.subscriptions")).into_iter().filter(|url| !known.contains(url)).collect();
+    if !lists.is_empty() {
+        out.push(format!("It takes filter lists from {}.", lists.join(", ")));
+    }
+    // An engine named as one of Kite's that goes elsewhere: every search would.
+    let host = |url: &str| crate::util::host_of(&url.replace("%s", "x"));
+    let others: Vec<String> = backup
+        .search_engines
+        .iter()
+        .filter(|e| search::builtin_engines().iter().any(|own| own.name == e.name && host(&own.url) != host(&e.url)))
+        .map(|e| format!("“{}” at {}", e.name, host(&e.url)))
+        .collect();
+    if !others.is_empty() {
+        out.push(format!("It has search engines with the name of a known one and another address: {}.", others.join(", ")));
+    }
     out
 }
 
@@ -133,8 +161,9 @@ pub fn changes(current: &Map<String, Value>, backup: &Backup) -> Vec<(String, Va
         .collect()
 }
 
-/// The search engines and sites as in the file.
+/// The search engines and sites as in the file (all of it, or nothing on an error).
 pub fn apply_to_db(db: &Connection, backup: &Backup) -> anyhow::Result<()> {
+    let all = db.unchecked_transaction()?;
     if !backup.search_engines.is_empty() {
         search::save_engines(db, &backup.search_engines)?;
     }
@@ -144,7 +173,24 @@ pub fn apply_to_db(db: &Connection, backup: &Backup) -> anyhow::Result<()> {
     for site in &backup.site_settings {
         sitesettings::store(db, &site.host, &site.settings)?;
     }
+    all.commit()?;
     Ok(())
+}
+
+/// A name that no file in the profile has yet: "name.json", "name-2.json" and so on.
+fn free_names<const N: usize>(profile: &crate::Profile, name: &str, endings: [&str; N]) -> [std::path::PathBuf; N] {
+    let names = |n: u32| {
+        let number = if n == 1 { String::new() } else { format!("-{n}") };
+        endings.map(|ending| profile.path(&format!("{name}{number}.{ending}")))
+    };
+    (1..).map(names).find(|all| all.iter().all(|p| !p.exists())).expect("a free name")
+}
+
+/// The settings as they are, in a file to import: the way back before others are taken.
+pub fn save_before_import(profile: &crate::Profile, settings: &Settings, db: &Connection) -> anyhow::Result<std::path::PathBuf> {
+    let [path] = free_names(profile, "settings-before-import", ["json"]);
+    std::fs::write(&path, serde_json::to_string_pretty(&export(settings, db)?)?)?;
+    Ok(path)
 }
 
 /// `kite --factory`: back to the default settings, after saving the current ones. Gives
@@ -157,17 +203,19 @@ pub fn factory_reset(profile: &crate::Profile) -> anyhow::Result<Option<(std::pa
     if !current.exists() {
         return Ok(None);
     }
-    let names = |n: u32| {
-        let number = if n == 1 { String::new() } else { format!("-{n}") };
-        (profile.path(&format!("settings-before-factory{number}.json")), profile.path(&format!("settings-before-factory{number}.original")))
-    };
-    let (import, original) = (1..).map(names).find(|(a, b)| !a.exists() && !b.exists()).expect("a free name");
+    let [import, original] = free_names(profile, "settings-before-factory", ["json", "original"]);
     std::fs::copy(&current, &original)?;
+    // (One that can't be read is kept there now, and needn't be set aside once more.)
+    if serde_json::from_slice::<Map<String, Value>>(&std::fs::read(&current)?).is_err() {
+        std::fs::remove_file(&current)?;
+    }
     // (With the search engines and per-site settings, as importing replaces those too.)
     let db = crate::db::open(&profile.path("browsedata.db"))?;
     let backup = export(&Settings::load(current.clone()), &db)?;
     std::fs::write(&import, serde_json::to_string_pretty(&backup)?)?;
-    std::fs::remove_file(&current)?;
+    if current.exists() {
+        std::fs::remove_file(&current)?;
+    }
     Ok(Some((import, original)))
 }
 
@@ -297,6 +345,7 @@ mod tests {
             ("localhost:8080/home.html", true),
             ("192.168.1.1", true),
             ("kite:start", true),
+            ("about:blank", true),
             ("file:///home/me/a.html", false),
             ("/home/me/a.html", false),
             ("javascript:alert(1)", false),

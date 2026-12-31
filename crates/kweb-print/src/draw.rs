@@ -28,7 +28,14 @@ use crate::{border, shadow, Document, Image, LinkTo, Picture, Pixels};
 const POINTS: f32 = 0.75;
 
 /// How deep frames in frames are drawn.
-const MOST_DEPTH: usize = 8;
+pub(crate) const MOST_DEPTH: usize = 8;
+
+/// How deep groups and masks in one another are drawn: what is in more of them is left out.
+const MOST_WITHIN: usize = 1000;
+
+/// How many masks that leave out what they share with what is below them ("exclude") are drawn as
+/// that, one in another. Each takes twice what is below it; more would take for ever.
+const MOST_DOUBLED: usize = 6;
 
 /// What a PDF cannot hold, as it turned out: these fonts, whose letters are drawn as shapes,
 /// and the files of pictures, which are drawn from their pixels.
@@ -170,6 +177,9 @@ struct Drawn<'a> {
     images: std::cell::RefCell<HashMap<(ImageKey, bool), Option<krilla::image::Image>>>,
     shadows: std::cell::RefCell<HashMap<usize, Option<(Rect, krilla::image::Image)>>>,
     frames: HashMap<PipelineId, Drawn<'a>>,
+    /// In how many groups and masks what is being drawn is, and in how many that are doubled.
+    within: std::cell::Cell<usize>,
+    doubled: std::cell::Cell<usize>,
 }
 
 impl<'a> Drawn<'a> {
@@ -182,6 +192,8 @@ impl<'a> Drawn<'a> {
             fonts: picture.fonts.iter().map(|_| Default::default()).collect(),
             images: Default::default(),
             shadows: Default::default(),
+            within: Default::default(),
+            doubled: Default::default(),
             frames: picture.frames.iter().map(|(id, frame)| (*id, Drawn::new(frame, refused))).collect(),
         }
     }
@@ -228,6 +240,15 @@ impl<'a> Drawn<'a> {
     }
 
     fn draw_items(&self, surface: &mut Surface<'_>, part: &Part, items: Range<usize>, colors: &mut Vec<Vec<ColorChange>>, depth: usize) {
+        let within = self.within.get();
+        if within < MOST_WITHIN {
+            self.within.set(within + 1);
+            self.draw_items_within(surface, part, items, colors, depth);
+            self.within.set(within);
+        }
+    }
+
+    fn draw_items_within(&self, surface: &mut Surface<'_>, part: &Part, items: Range<usize>, colors: &mut Vec<Vec<ColorChange>>, depth: usize) {
         // What is masked is drawn through what its mask (the last thing in its group) lets
         // through; the layers of a mask likewise through one another.
         if let Some((mask, end, operator)) = self.last_mask(items.clone()) {
@@ -241,8 +262,13 @@ impl<'a> Drawn<'a> {
             match operator {
                 MixBlendMode::MaskSubtract => through(&below, true, &above),
                 MixBlendMode::MaskExclude => {
+                    let doubled = self.doubled.get();
+                    self.doubled.set(doubled + 1);
                     through(&above, true, &below);
-                    through(&below, true, &above);
+                    if doubled < MOST_DOUBLED {
+                        through(&below, true, &above);
+                    }
+                    self.doubled.set(doubled);
                 }
                 _ => through(&above, false, &below),
             }
@@ -854,12 +880,12 @@ fn draw_line(surface: &mut Surface<'_>, line: &webrender_api::LineDisplayItem, o
             let width = line.wavy_line_thickness.max(0.5);
             let high = (thick - width).max(0.5) / 2.;
             let half = (thick * 1.2).max(1.);
-            let mut along = 0.;
             let mut up = true;
-            while along < length {
+            // (No line of a page has so many; one that said so would be drawn for ever.)
+            for wave in 0..(length / half).ceil().min(100_000.) as usize {
+                let along = wave as f32 * half;
                 let over = thick / 2. + if up { -high * 1.8 } else { high * 1.8 };
                 shape.curve_to(at(along + half * 0.4, over), at(along + half * 0.6, over), at(along + half, thick / 2.));
-                along += half;
                 up = !up;
             }
             stroked(of, width, LineCap::Butt, None)

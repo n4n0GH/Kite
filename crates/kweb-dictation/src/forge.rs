@@ -48,7 +48,9 @@ pub fn all(view: u64, other: u64) -> Vec<(&'static str, String)> {
     let install = |view| {
         let (sender, receiver) = std::sync::mpsc::channel::<Installed>();
         let id = next_id();
-        page::waits(id, move |how| drop(sender.send(how)));
+        page::waits(id, move |how| {
+            let _ = sender.send(how);
+        });
         INSTALL.tell(Install { view, id, languages: vec!["de".into()] });
         format!("{:?}", receiver.recv_timeout(Duration::from_millis(900)).ok())
     };

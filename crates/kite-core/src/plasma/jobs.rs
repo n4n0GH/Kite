@@ -163,6 +163,8 @@ enum ToBus {
 
 struct View {
     path: OwnedObjectPath,
+    /// Who made it: a server started anew (with Plasma's shell) knows nothing of it.
+    server: Option<String>,
     speed: Speed,
 }
 
@@ -184,7 +186,7 @@ impl<'a> Bus<'a> {
         Ok((Self { connection, paths }, messages))
     }
 
-    async fn request_view(&self, id: i32, path: &str, url: &str) -> zbus::Result<OwnedObjectPath> {
+    async fn request_view(&self, id: i32, path: &str, url: &str) -> zbus::Result<View> {
         let mut hints = first_properties(path, url);
         hints.insert("immediate", Variant::from(true));
         // (Should it not be installed, its desktop file wouldn't say.)
@@ -194,7 +196,20 @@ impl<'a> Bus<'a> {
         let reply = self.connection.call_method(Some(SERVER), SERVER_PATH, Some(SERVER_INTERFACE), "requestView", &body).await?;
         let view: OwnedObjectPath = reply.body().deserialize()?;
         self.paths.borrow_mut().insert(view.clone(), id);
-        Ok(view)
+        let server = reply.header().sender().map(|name| name.to_string());
+        Ok(View { path: view, server, speed: Speed::default() })
+    }
+
+    /// Whether the server that made it is still the one there is.
+    async fn is_shown(&self, view: &View) -> bool {
+        let Some(server) = &view.server else { return true };
+        match zbus::fdo::DBusProxy::new(&self.connection).await {
+            Ok(bus) => match bus.get_name_owner(SERVER.try_into().expect("a bus name")).await {
+                Ok(owner) => owner.as_str() == server,
+                Err(_) => false,
+            },
+            Err(_) => true,
+        }
     }
 
     /// (Neither of these is answered: they're marked so in the interface.)
@@ -258,7 +273,7 @@ async fn tell(mut from_browser: UnboundedReceiver<ToBus>, signals: UnboundedSend
                 let Some(b) = &bus else { continue };
                 match b.request_view(id, &path, &url).await {
                     Ok(view) => {
-                        views.insert(id, View { path: view, speed: Speed::default() });
+                        views.insert(id, view);
                     }
                     // No Plasma here, or none at the moment.
                     Err(e) => log::debug!("download jobs: {e}"),
@@ -274,7 +289,13 @@ async fn tell(mut from_browser: UnboundedReceiver<ToBus>, signals: UnboundedSend
                 check(b.update(&view.path, &Properties::from([("suspended", Variant::from(paused))])).await);
             }
             ToBus::Finish { id, end, received, error } => {
-                let view = views.remove(&id);
+                let mut view = views.remove(&id);
+                if let (Some(b), Some(v)) = (&bus, &view) {
+                    if !b.is_shown(v).await {
+                        paths.borrow_mut().remove(&v.path);
+                        view = None;
+                    }
+                }
                 match (&bus, view) {
                     (Some(b), Some(view)) => check(match end {
                         End::Complete => match b.update(&view.path, &end_properties(received)).await {

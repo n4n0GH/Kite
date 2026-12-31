@@ -41,6 +41,14 @@ pub struct UserScript {
     pub injection_point: u32,
 }
 
+/// The host an extension's sign-ins end at (`identity.getRedirectURL`), as Firefox makes it
+/// of its id: that is the address its makers have told those they sign in with.
+pub fn redirect_host(id: &str) -> String {
+    use sha1::Digest;
+    let hash: String = sha1::Sha1::digest(id.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    format!("{hash}.extensions.allizom.org")
+}
+
 pub fn ext_cfg(ext: &Extension, token: &str, kind: &str) -> Value {
     let messages: serde_json::Map<String, Value> = ext.messages.map.clone();
     json!({
@@ -51,6 +59,7 @@ pub fn ext_cfg(ext: &Extension, token: &str, kind: &str) -> Value {
         "manifest": ext.manifest.runtime_manifest(),
         "messages": messages,
         "locale": ext.messages.locale,
+        "redirectHost": redirect_host(&ext.info.id),
     })
 }
 
@@ -64,9 +73,10 @@ fn with_cfg(transport: &str, cfg: &Value) -> String {
 /// [`super::blocking::BlockingHub`] port (0: blocking webRequest unavailable).
 /// `firefox_user_agent`: what the page's scripts read as the browser's
 /// ("extensions.firefoxUserAgent"); `None` leaves them the engine's own.
-pub fn page_api_js(ext: &Extension, token: &str, qwebchannel_js: &str, blocking_port: u16, firefox_user_agent: Option<&str>) -> String {
+pub fn page_api_js(ext: &Extension, token: &str, qwebchannel_js: &str, blocking_port: u16, firefox_user_agent: Option<&str>, in_private: bool) -> String {
     let mut cfg = ext_cfg(ext, token, "page");
     cfg["blockingPort"] = blocking_port.into();
+    cfg["inPrivate"] = in_private.into();
     if let Some(page) = ext.manifest.options_page.as_ref().filter(|_| !ext.manifest.options_open_in_tab) {
         cfg["optionsPage"] = page.as_str().into();
     }
@@ -81,11 +91,13 @@ pub fn page_api_js(ext: &Extension, token: &str, qwebchannel_js: &str, blocking_
 ///
 /// Also lets the extension's own files be made a script's address on a page
 /// that requires Trusted Types (js/trusted_types.js).
-pub fn content_prelude(ext: &Extension, token: &str) -> String {
+pub fn content_prelude(ext: &Extension, token: &str, in_private: bool) -> String {
+    let mut cfg = ext_cfg(ext, token, "content");
+    cfg["inPrivate"] = in_private.into();
     format!(
         "if (!globalThis.__kiteAPI) {{\n{API_CORE}\n;{TRUSTED_TYPES}\n;try {{ __kiteTrustedScriptUrls(globalThis, {}); }} catch (e) {{}}\n{}\n}}",
         serde_json::to_string(&ext.base_url()).unwrap(),
-        with_cfg(CONTENT_TRANSPORT, &ext_cfg(ext, token, "content"))
+        with_cfg(CONTENT_TRANSPORT, &cfg)
     )
 }
 
@@ -221,9 +233,10 @@ fn dynamic_entry(ext: &Extension, v: &Value) -> (ContentScript, Vec<String>, Vec
 }
 
 /// All user scripts for one enabled extension.
-pub fn content_scripts(ext: &Extension, token: &str, world: u32, dynamic: &[Value]) -> Vec<UserScript> {
+/// (`in_private`: those for private windows.)
+pub fn content_scripts(ext: &Extension, token: &str, world: u32, dynamic: &[Value], in_private: bool) -> Vec<UserScript> {
     let mut out = vec![];
-    let prelude = content_prelude(ext, token);
+    let prelude = content_prelude(ext, token, in_private);
     let mut entries: Vec<(String, ContentScript, Vec<String>, Vec<String>)> = ext
         .manifest
         .content_scripts
@@ -310,8 +323,8 @@ fn html_escape(s: &str) -> String {
 pub fn inject_api_into_html(html: &str) -> String {
     let tag = format!("<script src=\"/{API_PATH}\"></script>");
     let lower = html.to_ascii_lowercase();
-    // after <head ...>
-    if let Some(i) = lower.find("<head") {
+    // after <head ...> (not <header>)
+    if let Some((i, _)) = lower.match_indices("<head").find(|(i, _)| lower[i + 5..].starts_with(|c: char| c == '>' || c.is_ascii_whitespace())) {
         if let Some(j) = lower[i..].find('>') {
             let at = i + j + 1;
             return format!("{}{tag}{}", &html[..at], &html[at..]);
@@ -357,7 +370,7 @@ mod tests {
         )
         .unwrap();
         let e = r.get("g@x").unwrap();
-        let s = content_scripts(e, "tok", 11, &[]);
+        let s = content_scripts(e, "tok", 11, &[], false);
         assert_eq!(s.len(), 1);
         assert!(s[0]
             .source
@@ -376,16 +389,16 @@ mod tests {
         assert!(bg.find("__kite__/api.js").unwrap() < bg.find("/a.js").unwrap());
         assert_eq!(background_url(e).unwrap(), e.url(BACKGROUND_PAGE));
         let dynamic =
-            content_scripts(e, "tok", 11, &[serde_json::json!({"id": "x", "matches": ["<all_urls>"], "js": [{"code": "1+1"}], "runAt": "document_end"})]);
+            content_scripts(e, "tok", 11, &[serde_json::json!({"id": "x", "matches": ["<all_urls>"], "js": [{"code": "1+1"}], "runAt": "document_end"})], true);
         assert_eq!(dynamic.len(), 2);
         assert!(dynamic[1].source.contains("1+1") && !dynamic[1].source.contains(AT_ROOT_OPEN));
         assert!(bridge_js(&["t1".into()], "/*qwc*/").contains("[\"t1\"]"));
         // An extension page says it is Firefox's before anything else runs, or not at all.
-        let api = page_api_js(e, "tok", "/*qwc*/", 0, Some("Mozilla/5.0 (X11) \"Firefox\"/140.0"));
+        let api = page_api_js(e, "tok", "/*qwc*/", 0, Some("Mozilla/5.0 (X11) \"Firefox\"/140.0"), false);
         assert!(api.starts_with("// Extension pages tell their extension"));
         let call = api.find(r#"__kiteFirefoxNavigator("Mozilla/5.0 (X11) \"Firefox\"/140.0");"#).unwrap();
         assert!(call < api.find("/*qwc*/").unwrap());
-        let plain = page_api_js(e, "tok", "/*qwc*/", 0, None);
+        let plain = page_api_js(e, "tok", "/*qwc*/", 0, None, true);
         assert!(plain.starts_with("/*qwc*/") && !plain.contains("__kiteFirefoxNavigator"));
         // It knows its settings page, unless that is for a tab.
         assert!(!plain.contains("\"optionsPage\""));
@@ -393,7 +406,7 @@ mod tests {
             let manifest =
                 format!(r#"{{"manifest_version":2,"name":"O","version":"1","browser_specific_settings":{{"gecko":{{"id":"{id}"}}}},"options_ui":{ui}}}"#);
             r.install_xpi(&make_xpi(&[("manifest.json", &manifest), ("o.html", "")]), "file", "").unwrap();
-            page_api_js(r.get(id).unwrap(), "tok", "", 0, None)
+            page_api_js(r.get(id).unwrap(), "tok", "", 0, None, false)
         };
         assert!(with("o@x", r#"{"page":"/o.html"}"#).contains(r#""optionsPage":"o.html""#));
         assert!(!with("t@x", r#"{"page":"o.html","open_in_tab":true}"#).contains("\"optionsPage\""));

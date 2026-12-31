@@ -41,7 +41,7 @@ impl<Say: Serialize> Talk<Say> {
                 heard(said);
             }
         };
-        Ok(Talk { link: Link::start(socket, name, heard, gone)?, say: PhantomData })
+        Ok(Talk { link: Link::start(socket, name, None, heard, gone)?, say: PhantomData })
     }
 
     /// Never waits for the other side.

@@ -1,5 +1,4 @@
 import QtQuick
-import org.kde.kirigami as Kirigami
 import org.kde.kite
 
 // Measuring over a page (kweb's developer tools, KwebDevTools.qml), as PixelSnap does

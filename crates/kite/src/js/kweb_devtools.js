@@ -25,6 +25,14 @@
   // Which document this is: a new one has a new world, and so a new token.
   const token = Math.random().toString(36).slice(2) + Date.now().toString(36);
 
+  // (A page left is kept for Back, this with it: nothing is watched there meanwhile, and the
+  // tools, if they are open as it is shown again, read it afresh. If they are not, what is
+  // left here does nothing.)
+  const onHide = () => { pick(false); observe(false); };
+  const onShow = e => { if (e.persisted) say({ev: 'shown'}); };
+  win.addEventListener('pagehide', onHide);
+  win.addEventListener('pageshow', onShow);
+
   // ---- values: what the console shows ----
   // A value that can be opened is kept here under a number, with the object its
   // getters are to be called on (a prototype is opened for the object it belongs to).
@@ -525,36 +533,65 @@
   // The rules of the page's style sheets that apply to an element, the strongest
   // first. Not among them: the browser's own style sheet, rules for ::before and the
   // like, and the sheets of other sites that may not be read (their addresses are
-  // given as `blocked`).
+  // given as `blocked`). Whether a @container or a @scope applies isn't looked into: it is
+  // said of the rules in one.
   function matched(el) {
     const d = el.ownerDocument, view = d.defaultView, found = [], blocked = [];
     let order = 0;
     const media = text => !text || attempt(() => view.matchMedia(text).matches, true);
-    const walk = (list, sheet, within) => {
+    // The layers, in the order they are first named; what stands in none is the last.
+    const outside = {kids: new Map()};
+    const layerIn = (layer, name) => {
+      if (!name) { const own = {kids: new Map()}; layer.kids.set(own, own); return own; }
+      for (const part of name.trim().split('.')) {
+        if (!layer.kids.has(part)) layer.kids.set(part, {kids: new Map()});
+        layer = layer.kids.get(part);
+      }
+      return layer;
+    };
+    const match = (r, selector, style, sheet, at, layer) => {
+      let best = null;
+      for (const part of splitTop(selector, ',')) {
+        if (!attempt(() => el.matches(part), false)) continue;
+        const sp = specificity(part);
+        if (!best || sp > best.sp) best = {part: part, sp: sp};
+      }
+      if (best) found.push({r: r, sel: selector, style: style, hit: best.part, sp: best.sp, order: order, sheet: sheet, within: at, layer: layer});
+    };
+    // A rule within a style rule: `&` is what that one selects, and without one it is
+    // something below that.
+    const nested = (selector, parent) => parent === null ? selector
+      : splitTop(selector, ',').map(part => part.includes('&') ? part.replace(/&/g, ':is(' + parent + ')') : ':is(' + parent + ') ' + part).join(', ');
+    const walk = (list, sheet, within, layer, parent) => {
       for (let i = 0; i < list.length; i++) {
         const r = list[i];
         order++;
         if (typeof r.selectorText === 'string' && r.style) {
-          let best = null;
-          for (const part of splitTop(r.selectorText, ',')) {
-            if (!attempt(() => el.matches(part), false)) continue;
-            const sp = specificity(part);
-            if (!best || sp > best.sp) best = {part: part, sp: sp};
-          }
-          if (best) found.push({r: r, hit: best.part, sp: best.sp, order: order, sheet: sheet, within: within});
+          const selector = nested(r.selectorText, parent);
+          match(r, selector, r.style, sheet, within, layer);
+          const inner = attempt(() => r.cssRules, null);
+          if (inner && inner.length) walk(inner, sheet, within, layer, selector);
+        } else if (r.style && parent !== null && !r.cssRules) {
+          // (Declarations of a style rule's that stand after a rule in it, or in a @media.)
+          match(r, parent, r.style, sheet, within, layer);
         } else if (r.styleSheet) {
           // @import
           const inner = attempt(() => r.styleSheet.cssRules, null);
-          if (inner && media(attempt(() => r.media.mediaText, ''))) walk(inner, r.styleSheet, within);
+          const name = attempt(() => r.layerName, null);
+          if (inner && media(attempt(() => r.media.mediaText, ''))) walk(inner, r.styleSheet, within, typeof name === 'string' ? layerIn(layer, name) : layer, null);
+        } else if (attempt(() => /^@layer\b[^{]*;?$/.test(r.cssText), false)) {
+          for (const name of splitTop(r.cssText.replace(/^@layer|;$/g, ''), ',')) layerIn(layer, name);
         } else if (r.cssRules) {
           const cond = attempt(() => r.conditionText, undefined);
           const name = attempt(() => r.cssText.match(/^@[\w-]+/)[0], '@');
           if (r.media) {
-            if (media(r.media.mediaText)) walk(r.cssRules, sheet, within.concat(['@media ' + r.media.mediaText]));
+            if (media(r.media.mediaText)) walk(r.cssRules, sheet, within.concat(['@media ' + r.media.mediaText]), layer, parent);
           } else if (name === '@supports') {
-            if (attempt(() => view.CSS.supports(cond), true)) walk(r.cssRules, sheet, within.concat(['@supports ' + cond]));
+            if (attempt(() => view.CSS.supports(cond), true)) walk(r.cssRules, sheet, within.concat(['@supports ' + cond]), layer, parent);
           } else if (name === '@layer' || name === '@container' || name === '@scope') {
-            walk(r.cssRules, sheet, within.concat([attempt(() => r.cssText.split('{')[0].trim(), name)]));
+            const head = attempt(() => r.cssText.split('{')[0].trim(), name);
+            walk(r.cssRules, sheet, within.concat([name === '@layer' ? head : head + ' (not checked)']),
+                 name === '@layer' ? layerIn(layer, head.slice(name.length)) : layer, parent);
           }
         }
       }
@@ -568,9 +605,13 @@
       if (sheet.disabled || !media(attempt(() => sheet.media.mediaText, ''))) continue;
       let list = null;
       try { list = sheet.cssRules; } catch (e) { blocked.push(sheet.href || '(a style sheet)'); continue; }
-      if (list) walk(list, sheet, []);
+      if (list) walk(list, sheet, [], outside, null);
     }
-    found.sort((x, y) => y.sp - x.sp || y.order - x.order);
+    // (A layer's own rules win over those of the layers in it.)
+    let level = 0;
+    const count = layer => { for (const kid of layer.kids.values()) count(kid); layer.level = level++; };
+    count(outside);
+    found.sort((x, y) => y.layer.level - x.layer.level || y.sp - x.sp || y.order - x.order);
     rules = new Map();
     return {
       blocked: blocked,
@@ -578,9 +619,9 @@
         const id = nextRule++;
         rules.set(id, f.r);
         const href = attempt(() => f.sheet.href, '') || '';
-        return {rid: id, sel: clip(f.r.selectorText, 400), hit: f.hit, within: f.within, href: href,
+        return {rid: id, sel: clip(f.sel, 400), hit: f.hit, within: f.within, layer: f.layer.level, href: href,
                 src: href ? href.split(/[?#]/)[0].split('/').pop() || href : attempt(() => f.sheet.ownerNode ? '<style>' : 'made by script', '<style>'),
-                decls: declsOf(f.r.style)};
+                decls: declsOf(f.style)};
       }),
     };
   }
@@ -605,13 +646,14 @@
     const m = attempt(() => matched(n), {rules: [], blocked: []});
     out.rules = m.rules;
     out.blocked = m.blocked;
-    const all = out.inline.concat.apply(out.inline, out.rules.map(r => r.decls));
+    // (Of two that are !important the one in the earlier layer wins, and the element's own
+    // style over both.)
     const winner = new Map();
-    for (const d of all) {
+    for (const part of [{layer: -1, decls: out.inline}].concat(out.rules)) for (const d of part.decls) {
       const w = winner.get(d.n);
-      if (!w || (d.i && !w.i)) winner.set(d.n, d);
+      if (!w || (d.i && (!w.d.i || part.layer < w.layer))) winner.set(d.n, {d: d, layer: part.layer});
     }
-    for (const d of all) if (winner.get(d.n) !== d) d.o = 1;
+    for (const part of [{decls: out.inline}].concat(out.rules)) for (const d of part.decls) if (winner.get(d.n).d !== d) d.o = 1;
     return out;
   }
   function computed(id) {
@@ -625,6 +667,15 @@
     out.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
     return out;
   }
+  // Sets a property in a style; false for a value the engine doesn't take, which leaves
+  // things as they were: without the property, or with the value it had.
+  function setIn(style, name, value, important) {
+    const said = () => style.getPropertyValue(name) + '!' + style.getPropertyPriority(name);
+    const before = said();
+    style.setProperty(name, value, important ? 'important' : '');
+    if (style.getPropertyValue(name) === '') return false;
+    return said() !== before || attempt(() => win.CSS.supports(name, value), true);
+  }
   // Changes a declaration: of the rule with this number, or (0) of the element's own
   // style. Without a value it is taken out.
   function setDecl(rid, id, name, value, important) {
@@ -632,11 +683,7 @@
     if (!target || !target.style) return {ok: false, why: 'The rule is no longer there.'};
     try {
       if (value === null || value === '') target.style.removeProperty(name);
-      else {
-        target.style.setProperty(name, value, important ? 'important' : '');
-        // (A value the engine doesn't take leaves things as they were.)
-        if (target.style.getPropertyValue(name) === '') return {ok: false, why: 'Not a value ' + name + ' takes.'};
-      }
+      else if (!setIn(target.style, name, value, important)) return {ok: false, why: 'Not a value ' + name + ' takes.'};
       return {ok: true};
     } catch (e) {
       return {ok: false, why: String(e)};
@@ -653,8 +700,7 @@
     const view = n.ownerDocument.defaultView;
     try {
       const before = view.getComputedStyle(n).getPropertyValue(name);
-      n.style.setProperty(name, value, '');
-      if (n.style.getPropertyValue(name) === '') return {ok: false, why: 'Not a value ' + name + ' takes.'};
+      if (!setIn(n.style, name, value, false)) return {ok: false, why: 'Not a value ' + name + ' takes.'};
       let now = view.getComputedStyle(n).getPropertyValue(name);
       let forced = false;
       if (now === before && value.trim() !== before) {
@@ -736,13 +782,22 @@
     if (!n) return null;
     if (n.nodeType !== 1) return done(() => { n.nodeValue = text; });
     return done(() => {
-      const m = text.trim().match(/^<?\s*[^\s>\/]*([\s\S]*?)\/?>?$/);
-      // (Read by an inert document: nothing in the text runs or loads.)
-      const parsed = new DOMParser().parseFromString('<div ' + (m ? m[1] : '') + '></div>', 'text/html').body.firstChild;
-      if (!parsed) throw new Error('The attributes could not be read.');
-      const want = new Map(Array.from(parsed.attributes).map(a => [a.name, a.value]));
+      const m = text.trim().match(/^<?\s*([^\s>\/]*)([\s\S]*?)\/?>?$/);
+      if (m && m[1].toLowerCase() !== n.localName.toLowerCase()) throw new Error('What an element is can\'t be changed here: use “Edit as HTML”.');
+      // (Read by an inert document: nothing in the text runs or loads. In a drawing where the
+      // element is of one: a parser of HTML makes every name small, and there `viewBox` is
+      // spelled so.)
+      const own = n.namespaceURI === 'http://www.w3.org/1999/xhtml' ? null : new Map(Array.from(n.attributes).map(a => [a.name.toLowerCase(), a.name]));
+      const body = new DOMParser().parseFromString((own ? '<svg><g ' : '<div ') + (m ? m[2] : '') + (own ? '></g></svg>' : '></div>'), 'text/html').body;
+      const parsed = own ? body.firstChild && body.firstChild.firstChild : body.firstChild;
+      if (!parsed || !parsed.attributes) throw new Error('The attributes could not be read.');
+      const want = new Map(Array.from(parsed.attributes).map(a => [own && own.get(a.name.toLowerCase()) || a.name, a]));
       for (const a of Array.from(n.attributes)) if (!want.has(a.name)) n.removeAttribute(a.name);
-      for (const [name, value] of want) if (n.getAttribute(name) !== value) n.setAttribute(name, value);
+      for (const [name, a] of want) {
+        if (n.getAttribute(name) === a.value) continue;
+        if (a.namespaceURI) n.setAttributeNS(a.namespaceURI, name, a.value);
+        else n.setAttribute(name, a.value);
+      }
     });
   }
   // The text an element shows on its own row (it holds nothing else), or a text
@@ -909,7 +964,8 @@
   // Only of nodes the tools have seen (those have numbers), gathered for a moment and
   // said in one go: {kids: nodes whose children changed, rows: those nodes, and the
   // ones whose attributes or text changed, as the tree shows them now}.
-  let observer = null, pending = null, flushTimer = 0;
+  // While the tree isn't looked at (`quiet`) it is only noted which they are.
+  let observer = null, pending = null, flushTimer = 0, quiet = false;
   const watched = [];
   const WATCH = {subtree: true, childList: true, attributes: true, characterData: true};
   function flush() {
@@ -935,14 +991,15 @@
       // (A text that changed can be what its element shows on its own row.)
       if (r.type === 'characterData' && parent) pending.rows.add(parent);
     }
-    if (pending && !flushTimer) flushTimer = win.setTimeout(flush, 150);
+    if (pending && !flushTimer && !quiet) flushTimer = win.setTimeout(flush, 150);
   }
   function watch(node) {
     if (!observer || watched.indexOf(node) >= 0) return;
     watched.push(node);
     attempt(() => observer.observe(node, WATCH));
   }
-  function observe(on) {
+  function observe(on, unseen) {
+    quiet = !!unseen;
     if (!on) {
       if (observer) observer.disconnect();
       observer = null;
@@ -954,6 +1011,7 @@
       observer = new MutationObserver(noted);
       watch(doc);
     }
+    if (pending && !flushTimer && !quiet) flushTimer = win.setTimeout(flush, 0);
     return true;
   }
 
@@ -982,6 +1040,8 @@
     } catch (e) { out.cookies = []; out.errors.cookies = String(e); }
     return out;
   }
+  // What a cookie's name asks of it: without it the browser leaves the cookie as it was.
+  const promised = name => /^__(host|secure)-/i.test(name) ? '; secure' : '';
   // A cookie is taken away by letting it run out, under each path and domain it can
   // have been set with: the page isn't told which it was.
   function dropCookie(name) {
@@ -991,7 +1051,7 @@
     paths.push(path);
     const labels = host.split('.');
     for (let i = 0; i < labels.length - 1; i++) domains.push('.' + labels.slice(i).join('.'));
-    for (const p of paths) for (const d of domains) doc.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=' + p + (d ? '; domain=' + d : '');
+    for (const p of paths) for (const d of domains) doc.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=' + p + (d ? '; domain=' + d : '') + promised(name);
   }
   // A cookie is kept until `expires` (a date the page's Date reads), or for the session
   // without one.
@@ -1006,7 +1066,7 @@
           until = '; expires=' + when.toUTCString();
         }
         if (renamed) dropCookie(was);
-        doc.cookie = key + '=' + value + '; path=/' + until;
+        doc.cookie = key + '=' + value + '; path=/' + until + promised(key);
       } else {
         if (renamed) areaOf(area).removeItem(was);
         areaOf(area).setItem(key, value);
@@ -1070,6 +1130,25 @@
   }
 
   // ---- sources ----
+  // Each script and style sheet has a number, as the nodes have (`i`): by its place in the
+  // page it would be another's as soon as one is added.
+  const sourceIds = new WeakMap(), sourceRefs = new Map();
+  let nextSource = 1;
+  function sourceId(o) {
+    let id = sourceIds.get(o);
+    if (!id) {
+      id = nextSource++;
+      sourceIds.set(o, id);
+      sourceRefs.set(id, weak ? new WeakRef(o) : o);
+    }
+    return id;
+  }
+  // (Throws for one that is gone: "It is no longer there.")
+  function sourceOf(id) {
+    const r = sourceRefs.get(id), o = r && weak ? r.deref() : r;
+    if (!o) throw new Error('gone');
+    return o;
+  }
   function sources() {
     const out = [{k: 'doc', i: 0, s: doc.URL}];
     attempt(() => {
@@ -1077,7 +1156,7 @@
       let inline = 0;
       for (let i = 0; i < scripts.length; i++) {
         const s = scripts[i];
-        out.push({k: 'script', i: i, s: s.src || 'script in the page #' + (++inline), inl: !s.src});
+        out.push({k: 'script', i: sourceId(s), s: s.src || 'script in the page #' + (++inline), inl: !s.src});
       }
     });
     attempt(() => {
@@ -1085,7 +1164,7 @@
       let inline = 0;
       for (let i = 0; i < sheets.length; i++) {
         const s = sheets[i];
-        out.push({k: 'sheet', i: i, s: s.href || 'style in the page #' + (++inline), inl: !s.href});
+        out.push({k: 'sheet', i: sourceId(s), s: s.href || 'style in the page #' + (++inline), inl: !s.href});
       }
     });
     return out;
@@ -1142,11 +1221,11 @@
       }
       let url = '';
       if (kind === 'script') {
-        const s = doc.scripts[i];
+        const s = sourceOf(i);
         if (!s.src) return {text: clip(s.text, MAX_SOURCE)};
         url = s.src;
       } else {
-        const s = doc.styleSheets[i];
+        const s = sourceOf(i);
         if (!s.href) return {text: clip(s.ownerNode ? s.ownerNode.textContent : '', MAX_SOURCE)};
         url = s.href;
       }
@@ -1154,7 +1233,7 @@
         text => say({ev: 'source', req: req, text: clip(text, MAX_SOURCE)}),
         e => {
           // (Another site's style sheet that may be read as rules, if not as a file.)
-          const text = kind === 'sheet' ? attempt(() => Array.from(doc.styleSheets[i].cssRules).map(r => r.cssText).join('\n'), '') : '';
+          const text = kind === 'sheet' ? attempt(() => Array.from(sourceOf(i).cssRules).map(r => r.cssText).join('\n'), '') : '';
           if (text) say({ev: 'source', req: req, text: clip(text, MAX_SOURCE)});
           else say({ev: 'source', req: req, error: 'The page may not read this file (it is another site\'s, which does not share it): ' + attempt(() => String(e), '')});
         });
@@ -1194,10 +1273,10 @@
     return attempt(() => {
       let text = null, base = url;
       if (kind === 'script' && i >= 0) {
-        const s = doc.scripts[i];
+        const s = sourceOf(i);
         if (!s.src) { text = s.text; base = doc.URL; } else base = s.src;
       } else if (kind === 'sheet' && i >= 0) {
-        const s = doc.styleSheets[i];
+        const s = sourceOf(i);
         if (!s.href) { text = s.ownerNode ? s.ownerNode.textContent : ''; base = doc.URL; } else base = s.href;
       }
       const fromText = (t, header) => {
@@ -1353,7 +1432,7 @@
     nodeValue: id => text(nodeValueOf(id)),
     find: q => text(find(q)),
     pick: on => text(pick(on)),
-    observe: on => text(observe(on)),
+    observe: (on, unseen) => text(observe(on, unseen)),
     storage: () => text(storage()),
     storageSet: (area, key, value, was, expires) => text(storageSet(area, key, value, was, expires)),
     storageRemove: (area, key) => text(storageRemove(area, key)),
@@ -1371,6 +1450,8 @@
       pick(false);
       observe(false);
       objs.clear();
+      win.removeEventListener('pagehide', onHide);
+      win.removeEventListener('pageshow', onShow);
       delete g.__kdt;
       delete g.__kwebFormat;
       return 'true';
@@ -1383,6 +1464,8 @@
       try { return f.apply(null, arguments); } catch (e) { return JSON.stringify({failed: attempt(() => String(e), 'failed')}); }
     };
   }
+  // (Numbers of objects, nodes and sources are this document's: the tools ask with its token.)
+  api.token = token;
   Object.defineProperty(g, '__kdt', {value: api, configurable: true});
   Object.defineProperty(g, '__kwebFormat', {value: format, configurable: true, writable: true});
   return 'ready';

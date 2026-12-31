@@ -255,7 +255,7 @@ fn main() {
     kweb::set_certificate_exceptions(Box::new(|_, _| false));
     // (KWEB_CLEAR=1: cookies and storage forgotten first; KWEB_CLEAR_SITES=host,…: those sites'.)
     if std::env::var_os("KWEB_CLEAR").is_some() {
-        engine.clear(true, false);
+        engine.clear(true, true, false);
     }
     if let Ok(hosts) = std::env::var("KWEB_CLEAR_SITES") {
         engine.clear_sites(hosts.split(',').map(str::to_owned).collect());
@@ -580,7 +580,7 @@ fn main() {
                 "siteaway" => kweb::site_notice_gone(last_notice.load(std::sync::atomic::Ordering::Relaxed)),
                 "swoff" | "swon" => kweb::set_service_workers(what == "swon"),
                 "forget" => engine.clear_sites(vec![words.clone()]),
-                "forgetall" => engine.clear(true, false),
+                "forgetall" => engine.clear(true, true, false),
                 "goback" => view.go_back(),
                 "goforward" => view.go_forward(),
                 "stop" => view.stop(),
@@ -659,7 +659,7 @@ fn main() {
                     match &pdf {
                         Some((path, settings)) if !pdf_asked => {
                             pdf_asked = true;
-                            view.print(*settings, path.into(), Some(d.id));
+                            view.print(settings.clone(), path.into(), Some(d.id));
                         }
                         _ => view.answer_dialog(d.id, false, String::new(), false),
                     }
@@ -886,7 +886,7 @@ fn main() {
         if settled && answered && then_answered && !pdf_asked && !only_if_asked {
             if let Some((path, settings)) = &pdf {
                 pdf_asked = true;
-                view.print(*settings, path.into(), None);
+                view.print(settings.clone(), path.into(), None);
             }
         }
         if (settled && answered && then_answered && pdf_done) || started.elapsed() > wait + then_wait + Duration::from_secs(40) {

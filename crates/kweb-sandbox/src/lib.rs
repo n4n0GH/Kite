@@ -13,8 +13,10 @@
 //! Both are for good, for this process and what it might start. So whatever a page needs beyond
 //! them it has to ask Kite's process for, which can say no (`kweb-bridge`).
 //!
-//! [`Mode::Watch`] forbids nothing, and says what would have been ([`watch`]): for finding out
-//! what a change of the engine needs.
+//! [`Mode::Watch`] says what would have been forbidden and lets it be ([`watch`]): for finding out
+//! what a change of the engine needs. (But for an `ioctl` that is not on the list, which is
+//! refused there too, unsaid, and a file in a folder that may only be listed, which can be read
+//! there, unsaid as well.)
 
 mod calls;
 mod files;
@@ -69,10 +71,10 @@ pub fn enter(mode: Mode, rules: &Rules) -> io::Result<Fence> {
         calls::forbid(calls::Refused::Watched, true)?;
         return Ok(Fence { files: 0, calls: false });
     }
-    let files = files::forbid(rules)?;
+    let files = files::forbid(rules);
     // (Without Landlock nothing says which files: then none can be written.)
-    calls::forbid(calls::Refused::Refused, files > 0)?;
-    Ok(Fence { files, calls: true })
+    calls::forbid(calls::Refused::Refused, files.as_ref().is_ok_and(|files| *files > 0))?;
+    Ok(Fence { files: files?, calls: true })
 }
 
 /// How many threads this process has. (More than one is too late for [`enter`].)

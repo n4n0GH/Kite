@@ -18,26 +18,23 @@ use std::path::{Path, PathBuf};
 use crate::state::app;
 
 extern "C" {
-    fn kite_cpp_clear_container(id: *const std::ffi::c_char, cookies: std::ffi::c_int, cache: std::ffi::c_int) -> std::ffi::c_int;
+    fn kite_cpp_clear(id: *const std::ffi::c_char, cookies: std::ffi::c_int, cache: std::ffi::c_int) -> std::ffi::c_int;
     fn kite_cpp_container_cookies(id: *const std::ffi::c_char) -> *const std::ffi::c_char;
-    fn kite_cpp_delete_cookies_on(id: *const std::ffi::c_char, domains: *const std::ffi::c_char) -> std::ffi::c_int;
+    fn kite_cpp_delete_cookies_on(id: *const std::ffi::c_char, domains: *const std::ffi::c_char, under: std::ffi::c_int) -> std::ffi::c_int;
 }
 
-/// QtWebEngine's folder for a container's profile.
+/// QtWebEngine's folder for the containers' profiles, one by its id each.
+fn webengine_containers(profile_root: &Path) -> PathBuf {
+    profile_root.join("webengine-containers")
+}
+
+/// QtWebEngine's folder for a container's profile ("": the one outside them).
 fn webengine_dir(profile_root: &Path, id: &str) -> PathBuf {
-    let mut dir = profile_root.join("webengine").into_os_string();
-    dir.push("-containers");
-    PathBuf::from(dir).join(id)
-}
-
-/// Kite's cache folder, as Qt names it (`QStandardPaths::CacheLocation`:
-/// `$XDG_CACHE_HOME/kde/kite`).
-pub(crate) fn cache_root() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("kde").join("kite"))
+    if id.is_empty() {
+        profile_root.join("webengine")
+    } else {
+        webengine_containers(profile_root).join(id)
+    }
 }
 
 /// Where a Kite profile's QtWebEngine profiles keep their disk caches (Main.qml's
@@ -45,19 +42,19 @@ pub(crate) fn cache_root() -> Option<PathBuf> {
 /// of each profile's own: QtWebEngine's default is named by `storageName` alone, so all
 /// Kite profiles shared one cache, by which sites could tell them for the same person.
 pub(crate) fn profile_cache_dir(profile: &str) -> Option<PathBuf> {
-    let name: String = profile.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
-    Some(cache_root()?.join("profiles").join(name).join("QtWebEngine"))
+    Some(kite_core::paths::profile_cache(&kite_core::paths::cache_dir()?, profile).join("QtWebEngine"))
 }
 
-/// QtWebEngine's disk cache of a container of this Kite's profile.
+/// QtWebEngine's disk cache of a container of this Kite's profile ("": outside them).
 fn webengine_cache_dir(id: &str) -> Option<PathBuf> {
-    Some(profile_cache_dir(&app().shared.profile.name)?.join(format!("container-{id}")))
+    let name = if id.is_empty() { "default".to_owned() } else { format!("container-{id}") };
+    Some(profile_cache_dir(&app().shared.profile.name)?.join(name))
 }
 
 /// At start: QtWebEngine's caches from before each profile had its own
 /// (`QtWebEngine/default`, `QtWebEngine/container-<id>`), which no profile uses now.
 pub(crate) fn remove_shared_caches() {
-    let Some(old) = cache_root().map(|root| root.join("QtWebEngine")) else { return };
+    let Some(old) = kite_core::paths::cache_dir().map(|root| root.join("QtWebEngine")) else { return };
     let Ok(entries) = std::fs::read_dir(&old) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -75,7 +72,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// QtWebEngine's cookies in its profile folder, its own and those Kite keeps sealed.
-const WEBENGINE_COOKIES: &[&str] = &["Cookies", "Cookies-journal", "Cookies.sealed"];
+const WEBENGINE_COOKIES: &[&str] = &["Cookies", "Cookies-journal", "Cookies.sealed", "Cookies.sealed.old"];
 
 /// What else of that folder is site data (not its permissions).
 const WEBENGINE_SITE_DATA: &[&str] = &[
@@ -107,59 +104,100 @@ pub(crate) fn clear(id: &str, cookies: bool, cache: bool) {
     clear_each(id, cookies, cookies, cache);
 }
 
-/// The same with the cookies and the other site data (`storage`) apart.
+/// The same with the cookies and the other site data (`storage`) apart; and with "" for
+/// what is outside the containers.
 pub(crate) fn clear_each(id: &str, cookies: bool, storage: bool, cache: bool) {
-    if !valid_id(id) || !(cookies || storage || cache) {
+    if !(id.is_empty() || valid_id(id)) || !(cookies || storage || cache) {
         return;
     }
-    let root = app().shared.profile.root().to_owned();
     // QtWebEngine: through its profile if in use (its stored site data can't be cleared
     // under it: QtWebEngine has no call for that), else its files.
     let c = std::ffi::CString::new(id).unwrap_or_default();
     // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `c`
     // is a NUL-terminated CString that lives through the call.
-    let in_use = unsafe { kite_cpp_clear_container(c.as_ptr(), cookies as std::ffi::c_int, cache as std::ffi::c_int) } != 0;
+    let in_use = unsafe { kite_cpp_clear(c.as_ptr(), cookies as std::ffi::c_int, cache as std::ffi::c_int) } != 0;
     if cookies {
         crate::sealed::clear(id);
     }
     if !in_use {
-        let dir = webengine_dir(&root, id);
-        for (wanted, names) in [(cookies, WEBENGINE_COOKIES), (storage, WEBENGINE_SITE_DATA)] {
-            for name in names.iter().filter(|_| wanted) {
-                remove(&dir.join(name));
-            }
-        }
-        if cache {
-            if let Some(cache_dir) = webengine_cache_dir(id) {
-                remove(&cache_dir);
-            }
-        }
+        clear_webengine_files(id, cookies, storage, cache);
     }
-    #[cfg(feature = "kweb")]
-    crate::kwebview::clear_container(id, cookies, storage, cache);
+    crate::kwebview::clear(id, cookies, storage, cache);
 }
 
-/// Deletes the cookies of these very domains (and nothing else of the sites, nor of names
-/// under them) in a container, or outside them (`None`), in both engines.
-pub(crate) fn forget_cookies_of(container: Option<&str>, domains: Vec<String>) {
-    let id = container.unwrap_or_default();
-    if domains.is_empty() || (container.is_some() && !valid_id(id)) {
+/// Clears these of the profile, its containers' included, as Firefox clears them along.
+pub(crate) fn clear_all(cookies: bool, storage: bool, cache: bool) {
+    clear_each("", cookies, storage, cache);
+    for id in crate::browser::container_ids() {
+        clear_each(&id, cookies, storage, cache);
+    }
+}
+
+/// QtWebEngine's files, deleted by hand: nothing may hold them (in kweb mode QtWebEngine
+/// starts when first needed).
+fn clear_webengine_files(id: &str, cookies: bool, storage: bool, cache: bool) {
+    let dir = webengine_dir(app().shared.profile.root(), id);
+    for (wanted, names) in [(cookies, WEBENGINE_COOKIES), (storage, WEBENGINE_SITE_DATA)] {
+        for name in names.iter().filter(|_| wanted) {
+            remove(&dir.join(name));
+        }
+    }
+    if let Some(cache_dir) = webengine_cache_dir(id).filter(|_| cache) {
+        remove(&cache_dir);
+    }
+}
+
+/// Clears cookies, site data and cache once more when Kite has ended ("Clear history,
+/// cookies and cache when Kite closes").
+static CLEAR_AT_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn clear_at_end() {
+    CLEAR_AT_END.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// For main(), after both engines have stopped: what `clear_at_end` asked for. While they
+/// ran they could only be told to, not waited for, the pages were still there and could
+/// store something as they went, and QtWebEngine clears no site data while it runs.
+pub(crate) fn clear_if_asked() {
+    if !CLEAR_AT_END.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let (c, list) = (std::ffi::CString::new(id).unwrap_or_default(), std::ffi::CString::new(serde_json::to_string(&domains).unwrap_or_default()));
+    for id in std::iter::once(String::new()).chain(crate::browser::container_ids()) {
+        if id.is_empty() || valid_id(&id) {
+            clear_webengine_files(&id, true, true, true);
+            crate::kwebview::clear_files(&id, true, true, true);
+        }
+    }
+}
+
+/// Deletes the cookies of these very domains, `under`: of the names under them too (and
+/// nothing else of the sites), in a container, or outside them (`None`), in both engines.
+pub(crate) fn forget_cookies_of(container: Option<&str>, domains: Vec<String>, under: bool) {
+    if domains.is_empty() || container.is_some_and(|id| !valid_id(id)) {
+        return;
+    }
+    forget_in_webengine(container, &domains, under);
+    crate::kwebview::forget_cookies_of(container, domains, under);
+}
+
+/// The same in QtWebEngine alone, with those Kite keeps sealed for it.
+pub(crate) fn forget_in_webengine(container: Option<&str>, domains: &[String], under: bool) {
+    let id = container.unwrap_or_default();
+    let (c, list) = (std::ffi::CString::new(id).unwrap_or_default(), std::ffi::CString::new(serde_json::to_string(domains).unwrap_or_default()));
     // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; both are
     // NUL-terminated CStrings that live through the call.
-    let in_use = unsafe { kite_cpp_delete_cookies_on(c.as_ptr(), list.unwrap_or_default().as_ptr()) } != 0;
-    crate::sealed::remove_domains(id, &domains);
+    let in_use = unsafe { kite_cpp_delete_cookies_on(c.as_ptr(), list.unwrap_or_default().as_ptr(), under as std::ffi::c_int) } != 0;
+    if under {
+        crate::sealed::remove_hosts(id, domains);
+    } else {
+        crate::sealed::remove_domains(id, domains);
+    }
     if !in_use {
-        let root = app().shared.profile.root();
-        let dir = if id.is_empty() { root.join("webengine") } else { webengine_dir(root, id) };
-        if let Err(e) = kite_core::sealed::forget_in_chromium(&dir, &domains) {
+        let dir = webengine_dir(app().shared.profile.root(), id);
+        if let Err(e) = kite_core::sealed::forget_in_chromium(&dir, domains, under) {
             log::warn!("containers: QtWebEngine's cookies in {} couldn't be changed: {e}", dir.display());
         }
     }
-    #[cfg(feature = "kweb")]
-    crate::kwebview::forget_cookies_of(container, domains);
 }
 
 /// QtWebEngine's cookies of a container, for extensions (`cookies.getAll`): from its
@@ -174,50 +212,21 @@ pub(crate) fn cookies(id: &str) -> Vec<kite_core::shared::Cookie> {
     list.into_iter().filter_map(|c| serde_json::from_value(c).ok()).collect()
 }
 
-/// QtWebEngine's files of the main profile, deleted by hand when QtWebEngine hasn't been
-/// started this run (in kweb mode it starts when first needed): nothing holds them.
-pub(crate) fn remove_main_files(names: &[&str]) {
-    let dir = app().shared.profile.root().join("webengine");
-    for name in names {
-        remove(&dir.join(name));
-    }
-}
-
-/// The same for the main profile's disk cache.
-pub(crate) fn remove_main_cache() {
-    if let Some(dir) = profile_cache_dir(&app().shared.profile.name) {
-        remove(&dir.join("default"));
-    }
-}
-
-/// The file listing removed containers whose folders go at the next start.
-fn removed_list(root: &Path) -> PathBuf {
-    root.join("containers-removed.json")
-}
-
 /// A container was removed: its cookies and cache are cleared now, its folders go when
-/// Kite next starts.
+/// Kite next starts, as those of any that is not listed (`tidy`).
 pub(crate) fn removed(id: &str) {
     if !valid_id(id) {
         return;
     }
     clear(id, true, true);
-    let root = app().shared.profile.root().to_owned();
-    let path = removed_list(&root);
-    let mut ids: Vec<String> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    if !ids.iter().any(|i| i == id) {
-        ids.push(id.to_owned());
-    }
-    if let Err(e) = kite_core::util::write_atomic(&path, &serde_json::to_vec(&ids).unwrap_or_default()) {
-        log::warn!("containers: the list of removed ones couldn't be written: {e}");
-    }
 }
 
-/// At start, before any container is in use: the folders of removed containers, and of
-/// containers no longer listed (`listed`), in both engines, their caches included
-/// (`profile_cache`: this profile's cache folder).
+/// At start, before any container is in use: the folders of containers that are not listed
+/// any more (`listed`) go, in both engines, their caches included (`profile_cache`: this
+/// profile's cache folder).
 pub(crate) fn tidy(profile_root: &Path, profile_cache: Option<&Path>, listed: &[String]) {
-    let _ = std::fs::remove_file(removed_list(profile_root));
+    // (Kites up to 1.1.17 wrote the removed ones down here.)
+    let _ = std::fs::remove_file(profile_root.join("containers-removed.json"));
     if let Some(Ok(entries)) = profile_cache.map(std::fs::read_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -229,11 +238,11 @@ pub(crate) fn tidy(profile_root: &Path, profile_cache: Option<&Path>, listed: &[
         }
     }
     let kweb_containers = profile_root.join("kweb").join("containers");
-    for parent in [webengine_dir(profile_root, ""), kweb_containers] {
+    for parent in [webengine_containers(profile_root), kweb_containers] {
         let Ok(entries) = std::fs::read_dir(&parent) else { continue };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !listed.iter().any(|id| *id == name) {
+            if !listed.contains(&name) {
                 log::info!("containers: removing what container {name} kept ({})", parent.display());
                 remove(&entry.path());
             }
@@ -256,14 +265,13 @@ mod tests {
     #[test]
     fn tidy_removes_only_unlisted_containers() {
         let root = tempfile::tempdir().unwrap();
-        let qt = webengine_dir(root.path(), "");
+        let qt = webengine_containers(root.path());
         let kw = root.path().join("kweb").join("containers");
         for id in ["work", "gone"] {
             std::fs::create_dir_all(qt.join(id)).unwrap();
             std::fs::create_dir_all(kw.join(id)).unwrap();
             std::fs::write(qt.join(id).join("Cookies"), b"x").unwrap();
         }
-        std::fs::write(removed_list(root.path()), b"[\"gone\"]").unwrap();
         let cache = root.path().join("cache");
         for id in ["work", "gone"] {
             std::fs::create_dir_all(cache.join(format!("container-{id}"))).unwrap();
@@ -273,6 +281,5 @@ mod tests {
         assert!(qt.join("work").join("Cookies").exists() && kw.join("work").exists());
         assert!(!qt.join("gone").exists() && !kw.join("gone").exists());
         assert!(cache.join("container-work").exists() && cache.join("default").exists() && !cache.join("container-gone").exists());
-        assert!(!removed_list(root.path()).exists());
     }
 }

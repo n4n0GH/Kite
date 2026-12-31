@@ -50,10 +50,12 @@ QQC2.Popup {
     focus: true
 
     function show(action, anchor) {
-        if (opened && anchorItem === anchor) {
+        if (opened && anchorItem === anchor && popup.action && popup.action.ext === action.ext) {
             close()
             return
         }
+        // Another extension's: its page takes the place of the one shown.
+        if (view.active) { view.active = false; Extensions.viewClosed(bridge.viewKey) }
         // (Extensions' popups are QtWebEngine's pages: started now if it isn't.)
         if (win && win.app) win.app.ensureQt()
         popup.action = action

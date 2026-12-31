@@ -16,6 +16,7 @@
 #include <QPointer>
 #include <QJSValue>
 #include <QQuickItem>
+#include <QSet>
 #include <QSizeF>
 #include <QTimer>
 #include <QUrl>
@@ -36,7 +37,8 @@ class KwebView : public QQuickItem
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     // Where the page is going while its server has not answered yet; empty otherwise.
     Q_PROPERTY(QUrl navigatingUrl READ navigatingUrl NOTIFY navigatingUrlChanged)
-    // kweb doesn't say how far a load is, only its stages: 10, 60, then 100.
+    // kweb doesn't say how far a load is, only its stages: 5 while its server
+    // hasn't answered, 10, 60, then 100.
     Q_PROPERTY(int loadProgress READ loadProgress NOTIFY loadProgressChanged)
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY canGoBackChanged)
     // The page is being told where the user is, or waits for that.
@@ -57,9 +59,9 @@ class KwebView : public QQuickItem
     // of a new one. Set before the item is complete.
     Q_PROPERTY(QString adopt READ adopt WRITE setAdopt)
     Q_PROPERTY(bool crashed READ crashed NOTIFY crashedChanged)
-    // "Mute Tab": whatever its pages do with their own players, and for the pages to come.
     // The tab the page is in, which extensions are told of with its requests.
     Q_PROPERTY(int tabId READ tabId WRITE setTabId NOTIFY tabIdChanged)
+    // "Mute Tab": whatever its pages do with their own players, and for the pages to come.
     Q_PROPERTY(bool audioMuted READ audioMuted WRITE setAudioMuted NOTIFY audioMutedChanged)
     Q_PROPERTY(bool asksToLeave READ asksToLeave NOTIFY asksToLeaveChanged)
     // Why, in the engine's words (what the page's thread said as it ended, and where).
@@ -81,15 +83,15 @@ class KwebView : public QQuickItem
     // outerWidth, …) in place of the real one, in the page's pixels (empty: the real one).
     Q_PROPERTY(qreal pixelRatio READ pixelRatio WRITE setPixelRatio)
     Q_PROPERTY(QSizeF emulatedScreen READ emulatedScreen WRITE setEmulatedScreen)
-    // And the device's user agent ("": the view's own) and whether it has a touch
-    // screen: the left mouse button is then a finger (touch events, panning as a finger
-    // does, a tap for a click), the pointer without it nothing, and pages are told of a
-    // touch screen (navigator.maxTouchPoints, the pointer and hover media features).
-    // Both are taken up by the next page the view loads: reload for the one shown.
     // The page's video in Kite's small window (smallWindowWished): {width, height (its own
     // size), paused, ended, muted, time, duration (seconds; -1: a live stream)}, empty while
     // there is none.
     Q_PROPERTY(QVariantMap videoState READ videoState NOTIFY videoStateChanged)
+    // The device's user agent ("": the view's own) and whether it has a touch
+    // screen: the left mouse button is then a finger (touch events, panning as a finger
+    // does, a tap for a click), the pointer without it nothing, and pages are told of a
+    // touch screen (navigator.maxTouchPoints, the pointer and hover media features).
+    // Both are taken up by the next page the view loads: reload for the one shown.
     Q_PROPERTY(QString deviceUserAgent READ deviceUserAgent WRITE setDeviceUserAgent)
     Q_PROPERTY(bool touchScreen READ touchScreen WRITE setTouchScreen)
 
@@ -155,17 +157,12 @@ public:
     Q_INVOKABLE void reload() { loadAgain(false); }
     // (Also past a service worker that answers for the page.)
     Q_INVOKABLE void reloadAndBypassCache() { loadAgain(true); }
-    // (kweb can't stop a load yet.)
+    // Stops the load there is; the page shown stays.
     Q_INVOKABLE void stop();
-    // A download of this engine's (downloadRequested): saved to `path` (false if it can't
-    // be), called off, how far it is ({received, total (-1: not known), state:
-    // "in_progress" | "complete" | "failed" | "failed_file" | "cancelled" | "unknown"}),
-    // forgotten. (Kite's own downloads go by their number, Browser.kwebDownload, so that
-    // they outlive the page: KwebDownload.qml.)
-    Q_INVOKABLE bool acceptDownload(const QString &id, const QString &path);
+    // A download of this engine's (downloadRequested) that nobody takes is called off. (The
+    // others go by their number, Browser.kwebDownload, so that they outlive the page:
+    // KwebDownload.qml.)
     Q_INVOKABLE void cancelDownload(const QString &id);
-    Q_INVOKABLE QVariantMap downloadState(const QString &id);
-    Q_INVOKABLE void forgetDownload(const QString &id);
     Q_INVOKABLE void copy();
     Q_INVOKABLE void cut();
     Q_INVOKABLE void paste();
@@ -182,8 +179,6 @@ public:
     // As WebEngineView's: (code), (code, callback), (code, world, callback). World 0 is
     // the page's own; any other is a world apart, of this page (see kweb::UserScript).
     Q_INVOKABLE void runJavaScript(const QString &code, const QJSValue &a = QJSValue(), const QJSValue &b = QJSValue());
-    // The same in the page and in its frames (those of the page's own site). The
-    // callback gets the page's answer; the frames' are dropped.
     // The user's answer to permissionAsked.
     Q_INVOKABLE void answerPermission(const QString &id, bool granted);
     // What became of a notification of noticeShown: 0 it was clicked (this one of its buttons, or
@@ -191,8 +186,6 @@ public:
     Q_INVOKABLE void noticeIs(const QString &id, int what, int button = -1);
     // Closes the camera and the microphone.
     Q_INVOKABLE void stopCapturing();
-    // For pointerWished: the pointer is held for the page now; it isn't, or no longer; how
-    // far the mouse went meanwhile, in the page's pixels.
     // For smallWindowWished: it is there, and how large its picture is (`scale`: the screen's
     // pixels in one of these), also each time that changes; it is closed (`pause`: and the
     // video with it), or can't be; what the user does with the video: "play", "pause",
@@ -203,6 +196,8 @@ public:
     Q_INVOKABLE void videoCommand(const QString &what, double to = 0);
     QVariantMap videoState() const { return m_videoState; }
     QImage videoPicture() const { return m_videoPicture; }
+    // For pointerWished: the pointer is held for the page now; it isn't, or no longer; how
+    // far the mouse went meanwhile, in the page's pixels.
     Q_INVOKABLE void pointerHeld();
     Q_INVOKABLE void pointerFree(const QString &why = QString());
     Q_INVOKABLE void pointerMoved(double dx, double dy);
@@ -210,6 +205,8 @@ public:
     Q_INVOKABLE void runInDocument(const QString &code, int world, const QString &document, const QJSValue &callback = QJSValue());
     // The documents shown, the page's own first: [{frame, parent, document, url}] (kweb::View::list_frames).
     Q_INVOKABLE void listFrames(const QJSValue &callback);
+    // As runJavaScript, in the page and in its frames (those of the page's own site). The
+    // callback gets the page's answer; the frames' are dropped.
     Q_INVOKABLE void runInFrames(const QString &code, int world = 0, const QJSValue &callback = QJSValue());
     // Saved logins and addresses into the fields of one document, by the engine and not by a
     // script (kweb::View::fill_fields); how many were filled goes to `callback`.
@@ -315,7 +312,8 @@ Q_SIGNALS:
     void videoPictureChanged();
     void asksToLeaveChanged();
     void loadStarted(const QUrl &url);
-    void loadFinished(const QUrl &url);
+    // (`failed`: what it ended with is the engine's page for a load that failed; loadFailed follows.)
+    void loadFinished(const QUrl &url, bool failed);
     void linkHovered(const QUrl &hoveredUrl);
     // The page's tooltip (the title of what is under the pointer), empty for none.
     void tooltipChanged(const QString &text);
@@ -329,7 +327,7 @@ Q_SIGNALS:
     void newViewRequested(const QString &token, bool userLink, bool inFront, bool newWindow);
     void windowCloseRequested();
     // A page saves a file: {id, url, name, mime, total (-1: not known)}. It goes on to a
-    // file of its own until acceptDownload names the place for it, or cancelDownload.
+    // file of its own until Browser.kwebDownload names the place for it, or cancelDownload.
     void downloadRequested(const QVariantMap &download);
     // A right click: {id, x, y (in the item), link, image, editable, selection, misspelled
     // (a word typed there that is in no dictionary), suggestions (for it)}. To be answered
@@ -406,6 +404,8 @@ protected:
     void dropEvent(QDropEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void touchEvent(QTouchEvent *event) override;
+    void mouseUngrabEvent() override;
+    void touchUngrabEvent() override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
@@ -460,6 +460,11 @@ private:
     // See navigatingUrl; setNavigating keeps `loading` and `loadProgress` in step.
     QUrl m_navigatingUrl;
     void setNavigating(const QUrl &to);
+    // The page on its way has not told its address yet; and it has begun all the same, which
+    // is told once the address is there.
+    bool m_addressComes = false;
+    bool m_startWaits = false;
+    void loadState(const QString &state);
     int m_progress = 0;
     bool m_canGoBack = false;
     QString m_pageBefore;
@@ -515,6 +520,8 @@ private:
     void *m_gpuImage = nullptr;   // (an EGLImage of kweb's)
     QSize m_gpuSize;
     QHash<quint64, QJSValue> m_callbacks;
+    void noAnswer(const QJSValue &callback);
+    QMetaObject::Connection m_onScreen, m_screenRate;
     // What of the wheel's notches the page has not been moved by yet (in its own
     // pixels), where the pointer was, and what hands it over bit by bit.
     bool m_smoothScrolling = true;
@@ -526,6 +533,8 @@ private:
     bool m_touchScreen = false;
     // (The mouse's left button held as a finger.)
     bool m_finger = false;
+    // The fingers on the page, of a touch screen.
+    QSet<int> m_fingers;
     // Drags (kweb's drag and drop). What a page lets be dragged is carried as a drag of
     // the desktop (startDrag): `m_dragId` names the page's drag while that lasts, for a
     // view it comes over (dragEnterEvent) to know it as a page's. `m_pressedAt`: where
@@ -545,6 +554,7 @@ private:
     QElapsedTimer m_dragTold;
     void tellDevice();
     bool finger(QMouseEvent *event, int phase);
+    void tellHeld(Qt::KeyboardModifiers modifiers, Qt::MouseButton button = Qt::NoButton, bool down = false);
     bool m_watchNetwork = false;
     QPointF m_wheelLeft;
     QPointF m_wheelAt;

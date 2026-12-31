@@ -333,7 +333,8 @@ fn pass_stream(line: &UnixStream, mut tcp: &TcpStream, mut tls: Option<rustls::C
     let (mut goes, mut comes) = (Vec::new(), Vec::new());
     let mut buffer = vec![0; 1 << 16];
     loop {
-        let waits_to_go = tls.as_ref().map_or(!goes.is_empty(), |tls| tls.wants_write());
+        // (It takes only so much at a time: the rest waits in `goes`.)
+        let waits_to_go = !goes.is_empty() || tls.as_ref().is_some_and(|tls| tls.wants_write());
         let asked = [(line.as_raw_fd(), goes.len() < MUCH, !comes.is_empty()), (tcp.as_raw_fd(), comes.len() < MUCH, waits_to_go)];
         let Some([line_is_ready, tcp_is_ready]) = wait(asked, None) else { return Ok(()) };
         if line_is_ready {

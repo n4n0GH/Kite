@@ -15,6 +15,7 @@
   const send = (name, detail) => document.dispatchEvent(new CustomEvent(name, { detail: JSON.stringify(detail) }));
 
   let locked = null;          // the element holding the lock
+  let unadjusted = false;     // it asked for movement without acceleration
   let pending = null;         // {id, el, resolve, reject}
   let nextId = 1;
   let restX = 0, restY = 0;   // movement below a pixel, carried over
@@ -83,6 +84,7 @@
       if (!p.el.isConnected) { send(EXIT, {}); failed(); p.reject(new DOMException('The element was removed.', 'WrongDocumentError')); return; }
       const before = locked;
       locked = p.el;
+      unadjusted = p.unadjusted;
       keys(true);
       restX = restY = 0;
       if (before !== locked) changed();
@@ -113,14 +115,20 @@
           reject(new DOMException('Target Element removed from DOM', 'WrongDocumentError'));
           return;
         }
-        if (locked === el && !(options && options.unadjustedMovement)) { resolve(); return; }
+        const wants = !!(options && options.unadjustedMovement);
+        // (The pointer is held already, and as asked: nothing for Kite to do.)
+        if (locked && !pending && unadjusted === wants) {
+          if (locked !== el) { locked = el; changed(); }
+          resolve();
+          return;
+        }
         if (pending) {
           setTimeout(failed, 0);
           reject(new DOMException('Pointer lock already in the process of being requested.', 'InUseAttributeError'));
           return;
         }
-        pending = { id: nextId++, el, resolve, reject };
-        send(REQUEST, { id: pending.id, unadjusted: !!(options && options.unadjustedMovement) });
+        pending = { id: nextId++, el, resolve, reject, unadjusted: wants };
+        send(REQUEST, { id: pending.id, unadjusted: wants });
       });
     },
   });

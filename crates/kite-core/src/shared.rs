@@ -51,7 +51,9 @@ impl Cookie {
         let host = u.host_str().unwrap_or("");
         let d = self.domain.trim_start_matches('.');
         let domain_ok = if self.host_only() { host == d } else { host == d || host.ends_with(&format!(".{d}")) };
-        domain_ok && u.path().starts_with(&self.path) && (!self.secure || u.scheme() == "https")
+        // ("/a" is for "/a" and "/a/b", not for "/ab".)
+        let path_ok = u.path().strip_prefix(self.path.as_str()).is_some_and(|rest| rest.is_empty() || self.path.ends_with('/') || rest.starts_with('/'));
+        domain_ok && path_ok && (!self.secure || u.scheme() == "https")
     }
     pub fn to_api(&self) -> serde_json::Value {
         let mut v = serde_json::json!({
@@ -111,7 +113,42 @@ impl Shared {
         self.cookies.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// For tests: everything in a temp dir.
+    /// Forgets a part of the history, and with it the icons of sites that aren't anywhere
+    /// else (a bookmark, a tile of the start page): those are kept by site, so a list of
+    /// them is one of where someone has been. The addresses that went.
+    pub fn forget_history(&self, what: &crate::history::Forget) -> anyhow::Result<Vec<String>> {
+        let kept = self.sites_with_icons();
+        let db = self.db();
+        let gone = crate::history::delete(&db, what)?;
+        crate::favicons::forget_unused(&db, &kept)?;
+        Ok(gone)
+    }
+
+    /// The sites (as `favicons::key`) whose icons stay without any history.
+    fn sites_with_icons(&self) -> std::collections::HashSet<String> {
+        fn walk(n: &crate::bookmarks::Node, out: &mut std::collections::HashSet<String>) {
+            out.extend(crate::favicons::key(&n.url));
+            n.children.iter().for_each(|c| walk(c, out));
+        }
+        let mut sites = std::collections::HashSet::new();
+        walk(&self.bookmarks().root, &mut sites);
+        let tiles = self.settings().get("speeddial.pinned");
+        sites.extend(tiles.as_array().into_iter().flatten().filter_map(|t| crate::favicons::key(t["url"].as_str()?)));
+        sites
+    }
+
+    /// Keeps a site's icon (PNG) for the start page; with "Remember browsing history" off,
+    /// only that of a site that is there anyway.
+    pub fn save_icon(&self, page_url: &str, png: &[u8]) -> anyhow::Result<()> {
+        let remembers = self.settings().get_bool("privacy.saveHistory");
+        if !remembers && !crate::favicons::key(page_url).is_some_and(|site| self.sites_with_icons().contains(&site)) {
+            return Ok(());
+        }
+        crate::favicons::save(&self.db(), page_url, png)
+    }
+
+    /// Everything in a temp dir.
+    #[cfg(test)]
     pub fn temporary(dir: &std::path::Path) -> anyhow::Result<Self> {
         Self::open(Profile::open_at(dir.to_path_buf(), "test")?)
     }
@@ -133,6 +170,36 @@ mod tests {
             expiration_date: 0.0,
             same_site: String::new(),
         }
+    }
+
+    #[test]
+    fn the_icons_of_forgotten_sites_go_too() {
+        use crate::history::{add_visit, Forget};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let s = Shared::temporary(dir.path()).unwrap();
+        let sites = ["https://seen.example/", "https://marked.example/", "https://tile.example/", "https://stays.example/"];
+        for site in sites {
+            s.save_icon(site, b"png").unwrap();
+            add_visit(&s.db(), site, "").unwrap();
+        }
+        add_visit(&s.db(), "https://stays.example/other", "").unwrap();
+        let unsorted = s.bookmarks().unsorted_id();
+        s.bookmarks().insert(unsorted, None, crate::bookmarks::Node::url("m", "https://marked.example/page")).unwrap();
+        s.settings().set("speeddial.pinned", json!([{"url": "https://tile.example/", "title": "t"}])).unwrap();
+        let icons = || sites.map(|site| crate::favicons::for_url(&s.db(), site).unwrap().is_some());
+
+        s.forget_history(&Forget::Address("https://stays.example/".into())).unwrap();
+        assert_eq!(icons(), [true; 4], "another page of that site is still there");
+        s.forget_history(&Forget::All).unwrap();
+        assert_eq!(icons(), [false, true, true, false]);
+        // With the history off none is kept but theirs.
+        s.settings().set("privacy.saveHistory", json!(false)).unwrap();
+        for site in sites {
+            s.save_icon(site, b"new").unwrap();
+        }
+        assert_eq!(icons(), [false, true, true, false]);
+        assert_eq!(crate::favicons::for_url(&s.db(), sites[2]).unwrap().unwrap(), b"new");
     }
 
     #[test]

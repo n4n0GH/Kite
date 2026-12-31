@@ -23,6 +23,7 @@
 
 pub mod amo;
 pub mod blocking;
+mod color;
 pub mod compat;
 pub mod dnr;
 pub mod i18n;
@@ -38,5 +39,6 @@ pub mod xpi;
 
 /// URL scheme used for extension resources, as in Firefox.
 pub const SCHEME: &str = "moz-extension";
-/// World id the content-script isolated world uses (QWebEngineScript::ApplicationWorld).
+/// The world of Kite's own bridge to the pages (QWebEngineScript::ApplicationWorld). Each
+/// extension's content scripts have one of their own, further up.
 pub const CONTENT_WORLD: u32 = 1;

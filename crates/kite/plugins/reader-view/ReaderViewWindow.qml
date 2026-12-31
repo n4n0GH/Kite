@@ -43,7 +43,7 @@ Item {
             const t = Kirigami.Theme
             const page = json ? Browser.readerOpen(source, json, t.backgroundColor.toString(), t.textColor.toString(), t.linkColor.toString()) : ""
             if (page === "") root.win.toast("Kite found no article on this page", "dialog-information")
-            // (Through the tab: a page kweb shows is handed to QtWebEngine for Kite's own pages.)
+            // (Through the tab, which knows what engine shows Kite's own pages.)
             else tab.load(page)
         })
     }

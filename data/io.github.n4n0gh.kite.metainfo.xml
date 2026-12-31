@@ -32,6 +32,7 @@
     <mediatype>application/xhtml+xml</mediatype>
     <mediatype>x-scheme-handler/http</mediatype>
     <mediatype>x-scheme-handler/https</mediatype>
+    <mediatype>application/x-xpinstall</mediatype>
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>

@@ -38,7 +38,13 @@ pub fn blurred(shadow: &BoxShadowDisplayItem) -> Option<Density> {
     let fine = (3. / sigma).min(2.).min(1400. / area.width().max(area.height()));
     let width = (area.width() * fine).ceil().max(1.) as usize;
     let height = (area.height() * fine).ceil().max(1.) as usize;
-    let (fine_x, fine_y) = (width as f32 / area.width(), height as f32 / area.height());
+    // (An area smaller than a pixel is one pixel with it in the middle: were the pixel made to
+    // fit, the blur would reach over any number of them.)
+    let pixels = |count: usize, length: f32| if count == 1 { fine.min(1. / length) } else { count as f32 / length };
+    let (fine_x, fine_y) = (pixels(width, area.width()), pixels(height, area.height()));
+    let from = (area.center().x - width as f32 / fine_x / 2., area.center().y - height as f32 / fine_y / 2.);
+    // (What of a pixel a box can cover that is itself smaller than one.)
+    let most = (shape.width() * fine_x).clamp(0., 1.) * (shape.height() * fine_y).clamp(0., 1.);
     let kernel = |sigma: f32| {
         let reach = (sigma * 3.).ceil() as i32;
         let weights: Vec<f32> = (-reach..=reach).map(|at| (-(at * at) as f32 / (2. * sigma * sigma)).exp()).collect();
@@ -53,8 +59,8 @@ pub fn blurred(shadow: &BoxShadowDisplayItem) -> Option<Density> {
     let mut values = vec![0f32; wide * tall];
     for y in 0..tall {
         for x in 0..wide {
-            let at = (area.min.x + (x as f32 - reach_x as f32 + 0.5) / fine_x, area.min.y + (y as f32 - reach_y as f32 + 0.5) / fine_y);
-            values[y * wide + x] = covered(&shape, &radii, at, 1. / fine_x);
+            let at = (from.0 + (x as f32 - reach_x as f32 + 0.5) / fine_x, from.1 + (y as f32 - reach_y as f32 + 0.5) / fine_y);
+            values[y * wide + x] = covered(&shape, &radii, at, 1. / fine_x) * most;
         }
     }
     let blur = |from: &[f32], step: usize, weights: &[f32]| -> f32 { weights.iter().enumerate().map(|(at, weight)| from[at * step] * weight).sum() };
@@ -95,4 +101,50 @@ fn covered(shape: &Rect, radii: &BorderRadius, (x, y): (f32, f32), size: f32) ->
         }
     }
     (within / size + 0.5).clamp(0., 1.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use webrender_api::units::{LayoutPoint, LayoutRect, LayoutVector2D};
+    use webrender_api::{ClipChainId, ColorF, CommonItemProperties, PipelineId, SpaceAndClipInfo};
+
+    fn of(width: f32, height: f32, blur: f32, clip_mode: BoxShadowClipMode) -> Density {
+        let box_bounds = LayoutRect::from_origin_and_size(LayoutPoint::new(10., 10.), LayoutSize::new(width, height));
+        let space = SpaceAndClipInfo::root_scroll(PipelineId::dummy());
+        let shadow = BoxShadowDisplayItem {
+            common: CommonItemProperties::new(box_bounds, SpaceAndClipInfo { clip_chain_id: ClipChainId::INVALID, ..space }),
+            box_bounds,
+            offset: LayoutVector2D::zero(),
+            color: ColorF::BLACK,
+            blur_radius: blur,
+            spread_radius: 0.,
+            border_radius: BorderRadius::zero(),
+            shadow_radius: BorderRadius::zero(),
+            clip_mode,
+        };
+        blurred(&shadow).unwrap()
+    }
+
+    #[test]
+    fn an_ordinary_one() {
+        let outset = of(800., 40., 20., BoxShadowClipMode::Outset);
+        let (wide, tall) = (outset.width as usize, outset.height as usize);
+        let at = |x: usize, y: usize| outset.values[y * wide + x];
+        assert!(at(wide / 2, tall / 2) > 220 && at(0, 0) < 5, "{} {}", at(wide / 2, tall / 2), at(0, 0));
+        let inset = of(800., 40., 20., BoxShadowClipMode::Inset);
+        let (wide, tall) = (inset.width as usize, inset.height as usize);
+        assert!(inset.values[tall / 2 * wide + wide / 2] < 40 && inset.values[0] > 150);
+    }
+
+    /// (Each as large as it is fine, these took gigabytes.)
+    #[test]
+    fn a_blur_much_larger_than_its_box() {
+        for (width, height, blur) in [(10., 10., 100_000.), (1., 1., 100_000.), (0.01, 500., 3_000.), (500., 0.01, 1e30)] {
+            let inset = of(width, height, blur, BoxShadowClipMode::Inset);
+            assert!(inset.values.len() < 1000 && inset.values.iter().all(|value| *value > 200), "{width}x{height}, {blur}: {:?}", inset.values);
+        }
+        let outset = of(1., 1., 100., BoxShadowClipMode::Outset);
+        assert!(outset.values.iter().all(|value| *value < 3), "{:?}", outset.values.iter().max());
+    }
 }

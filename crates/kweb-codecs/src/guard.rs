@@ -42,15 +42,15 @@ fn refused(caps: &gst::CapsRef) -> Option<String> {
     picture_refused(width as u32, height as u32)
 }
 
-fn picture_refused(width: u32, height: u32) -> Option<String> {
+pub(crate) fn picture_refused(width: u32, height: u32) -> Option<String> {
     let fits = width.max(height) <= MOST_SIDE && width * height <= MOST_DOTS;
     (!fits).then(|| format!("A picture of {width} × {height}"))
 }
 
 /// Why a decoder is not to have this chunk of VP9. The caps have the size that the file says;
 /// that of a frame which is larger all at once is in its own header only. (vavp9dec fell at
-/// 65536 × 65536, libvpx took six gigabytes. With the other codecs the parser before the decoder
-/// or the decoder itself sees to it.)
+/// 65536 × 65536, libvpx took six gigabytes. With the other codecs a parser before the decoder
+/// sees to it, and where there is none, `VideoDecoder::decode`.)
 fn vp9_refused(buffer: &gst::BufferRef) -> Option<String> {
     let chunk = buffer.map_readable().ok()?;
     vp9_frames(&chunk).into_iter().filter_map(vp9_size).find_map(|(width, height)| picture_refused(width, height))

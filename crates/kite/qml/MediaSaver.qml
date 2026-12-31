@@ -12,6 +12,8 @@ import org.kde.kite
 // view nobody sees goes to each address in turn. It is one of the page's own
 // profile, so the file comes the way the page got it: from the cache if it is
 // there, with the site's cookies, through the proxy, past the content blocker.
+// (For a page shown by kweb it is QtWebEngine's profile for such a tab: private,
+// or of the same container. That has a cache and cookies of its own.)
 //
 // The downloads of these views are ordinary ones (the downloads button, the
 // Library). Main.onDownloadRequested asks claim() about each download first,
@@ -135,6 +137,25 @@ Window {
         clearing.url = "about:blank"
     }
 
+    // The private windows' profile ends (Main.endPrivateProfile), which no view of it may
+    // outlive. (What is a download by now goes on by itself.)
+    function leave(profile) {
+        const view = _views.get(profile)
+        if (!view) return
+        queue = queue.filter(i => i.profile !== profile)
+        if (clearing === view) { clearing = null; cleared.stop() }
+        if (current && current.profile === profile) {
+            patience.stop()
+            grace.stop()
+            if (!download) failed++
+            current = null
+            download = null
+        }
+        _views.delete(profile)
+        view.destroy()
+        next()
+    }
+
     // Is this download one from here? Then where it goes: {path}.
     function claim(d) {
         if (!current || download) return null
@@ -155,6 +176,7 @@ Window {
     Connections {
         target: saver.app
         function onDownloadBegan(id, d) { if (d === saver.download && saver.current && saver.current.quiet) saver.app.claimedDownloads[id] = true }
+        function onPrivateOver() { saver.leave(saver.app.privateProfile) }
     }
 
     // Neither shown nor a download, after all this time: on to the next one.

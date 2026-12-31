@@ -762,6 +762,12 @@ pub fn certificate_passed_over(host: &str) -> bool {
 }
 
 /// As the TLS code names it: small letters, and an IPv6 address without its brackets.
+/// Whether a cookie's domain (without its leading dot) is one of these, or, `under`, a name
+/// under one of them.
+pub(crate) fn is_of(domains: &[String], under: bool, domain: &str) -> bool {
+    domains.iter().any(|d| d == domain || (under && domain.strip_suffix(d.as_str()).is_some_and(|sub| sub.ends_with('.'))))
+}
+
 fn plain_host(host: &str) -> String {
     host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
 }
@@ -1036,7 +1042,7 @@ impl Shared {
 pub(crate) enum Cmd {
     /// Servo has work to do.
     Wake,
-    /// (Test hook, KWEB_MEMORY_REPORT=<file>) Servo's memory report, summed by part, to the file.
+    /// (Test hook, KWEB_MEMORY_REPORT=<file>) What malloc holds, to the file.
     MemoryReport(std::path::PathBuf),
     /// (`foreign`: a view of kweb's own that paints an SVG picture's `<foreignObject>`:
     /// `foreign.rs`.)
@@ -1053,9 +1059,9 @@ pub(crate) enum Cmd {
         foreign: bool,
     },
     View(u64, ViewCmd),
-    ClearData,
     Clear {
-        cookies_and_storage: bool,
+        cookies: bool,
+        storage: bool,
         cache: bool,
     },
     ClearSites(Vec<String>),
@@ -1066,10 +1072,12 @@ pub(crate) enum Cmd {
         path: String,
         name: String,
     },
-    /// The cookies of these very domains, in a container or (`None`) outside them.
+    /// The cookies of these very domains, or of the names `under` them too, in a container
+    /// or (`None`) outside them.
     ForgetCookiesOf {
         container: Option<String>,
         domains: Vec<String>,
+        under: bool,
     },
     ClearContainer {
         name: String,
@@ -1105,6 +1113,8 @@ pub(crate) enum ViewCmd {
     Resize(u32, u32, f32),
     /// The view's top left corner is here on its screen, in device pixels.
     Place(f32, f32),
+    /// The modifier keys and mouse buttons held as the next pointer event comes.
+    Held(keys::Modifiers, u16),
     MouseMove(f32, f32),
     MouseButton(f32, f32, Button, bool),
     MouseLeft,
@@ -1438,10 +1448,9 @@ pub mod dictation {
 /// `SharedArrayBuffer` constructor, and its clocks go in steps of 20 µs where they are
 /// whole milliseconds otherwise, as in Firefox. Every browser grants this, and bot checks
 /// ask for it to see whether they have met one. What kweb does not do is hold the page
-/// to what the headers promise in return (it embeds what it likes), and all of kweb's
-/// pages share one process: a finer clock and shared memory make timing attacks on
-/// other pages' data easier there than in a browser that gives each site a process.
-/// On unless said otherwise. Can be called at any time, from any thread; holds for
+/// to what the headers promise in return: it embeds what it likes, and with a finer
+/// clock and shared memory it can time what is in its own process. That is its site's
+/// alone, unless `Config` has all pages in one. On unless said otherwise. Can be called at any time, from any thread; holds for
 /// pages loaded from then on.
 pub fn set_cross_origin_isolation(on: bool) {
     net_traits::site_rules::set_cross_origin_isolation(on);
@@ -1454,11 +1463,6 @@ pub fn set_smooth_scrolling(on: bool) {
     page_process::SMOOTH_SCROLLING.set(on)
 }
 
-/// The user's Do Not Track and Global Privacy Control: `navigator.doNotTrack` ("1" or
-/// "unspecified") and `navigator.globalPrivacyControl`, and the `DNT: 1` and `Sec-GPC: 1`
-/// headers on every request, as Firefox has them. Both off unless said otherwise. Can be
-/// called at any time, from any thread. (Built in, not a page script: a script's getter
-/// on `navigator` is told from a native one, which bot checks look for.)
 /// The languages pages are asked for, most wanted first, and the `Accept-Language` header
 /// saying them (`navigator.languages` follows); None: the system's one language. Can be
 /// called at any time.
@@ -1579,20 +1583,25 @@ pub fn set_storage_key(key: Option<[u8; 32]>, seal: bool) {
     net::sealed::set(key, seal);
 }
 
+/// The user's Do Not Track and Global Privacy Control: `navigator.doNotTrack` ("1" or
+/// "unspecified") and `navigator.globalPrivacyControl`, and the `DNT: 1` and `Sec-GPC: 1`
+/// headers on every request, as Firefox has them. Both off unless said otherwise. Can be
+/// called at any time, from any thread. (Built in, not a page script: a script's getter
+/// on `navigator` is told from a native one, which bot checks look for.)
 pub fn set_privacy_signals(do_not_track: bool, global_privacy_control: bool) {
     page_process::PRIVACY_SIGNALS.set((do_not_track, global_privacy_control));
     net::http_loader::set_privacy_headers(do_not_track, global_privacy_control);
 }
 
-/// Sets the scripts run in pages, in place of those set before. Documents loaded from
-/// now on get them; open ones keep what they have. Can be called at any time, from any
-/// thread, also before the engine is started.
 /// Servo's own user agent ("… Servo/0.9.0 Firefox/…"), which kweb sends when the
 /// embedder names none.
 pub fn servo_user_agent() -> String {
     servo::Preferences::default().user_agent
 }
 
+/// Sets the scripts run in pages, in place of those set before. Documents loaded from
+/// now on get them; open ones keep what they have. Can be called at any time, from any
+/// thread, also before the engine is started.
 pub fn set_user_scripts(scripts: Vec<UserScript>) {
     script::set_world_scripts(world_scripts(scripts));
 }
@@ -1719,15 +1728,10 @@ impl Engine {
         View { id, shared, tx: self.tx.clone() }
     }
 
-    /// Forgets cookies, storage and the cache of all sites.
-    pub fn clear_data(&self) {
-        let _ = self.tx.send(Cmd::ClearData);
-    }
-
-    /// Forgets the cookies and the storage of all sites (as Firefox's "Cookies and site
-    /// data"), and/or the cache.
-    pub fn clear(&self, cookies_and_storage: bool, cache: bool) {
-        let _ = self.tx.send(Cmd::Clear { cookies_and_storage, cache });
+    /// Forgets the cookies of all sites, what else they stored, and/or the cache (the first
+    /// two are Firefox's "Cookies and site data").
+    pub fn clear(&self, cookies: bool, storage: bool, cache: bool) {
+        let _ = self.tx.send(Cmd::Clear { cookies, storage, cache });
     }
 
     /// Forgets the cookies and storage of the sites of these hosts (a site being what
@@ -1782,19 +1786,19 @@ impl Engine {
         }
     }
 
-    /// Forgets the cookies of these domains (just these, a leading dot or not; none of
-    /// names under them), and nothing else of the sites: of a container's jar, or of the
+    /// Forgets the cookies of these domains (a leading dot or not; of names under them
+    /// only with `under`), and nothing else of the sites: of a container's jar, or of the
     /// profile's own (`None`).
-    pub fn forget_cookies_of(&self, container: Option<&str>, domains: Vec<String>) {
-        let _ = self.tx.send(Cmd::ForgetCookiesOf { container: container.map(str::to_owned), domains });
+    pub fn forget_cookies_of(&self, container: Option<&str>, domains: Vec<String>, under: bool) {
+        let _ = self.tx.send(Cmd::ForgetCookiesOf { container: container.map(str::to_owned), domains, under });
     }
 
     /// What `forget_cookies_of` does, for a jar no engine is using, kept in `dir` (the
     /// profile's folder, or a container's: `container_dir`).
-    pub fn forget_stored_cookies_of(dir: &std::path::Path, domains: &[String]) {
+    pub fn forget_stored_cookies_of(dir: &std::path::Path, domains: &[String], under: bool) {
         let mut jar = net::cookie_storage::CookieStorage::new(150);
         net::sealed::read_json(&mut jar, dir, "cookie_jar.json", net::cookie_storage::CookieStorage::take_in);
-        let of_them: Vec<Cookie> = jar.listing().into_iter().filter(|c| domains.iter().any(|d| d == c.domain.trim_start_matches('.'))).collect();
+        let of_them: Vec<Cookie> = jar.listing().into_iter().filter(|c| is_of(domains, under, c.domain.trim_start_matches('.'))).collect();
         if of_them.is_empty() {
             return;
         }
@@ -1862,8 +1866,9 @@ impl View {
         let _ = self.tx.send(Cmd::View(self.id, cmd));
     }
 
-    /// The function called whenever there are events to take. It runs on the engine's
-    /// thread and must not block; once this returns, an earlier function is not called again.
+    /// The function called whenever there are events to take. It runs on whichever thread
+    /// has one to tell (the engine's mostly; this one, if there are some already) and must
+    /// not block; once this returns, an earlier function is not called again.
     pub fn set_notify(&self, notify: Option<Box<dyn Fn() + Send>>) {
         let pending = {
             let mut slot = self.shared.notify.lock().unwrap_or_else(|e| e.into_inner());
@@ -1943,6 +1948,13 @@ impl View {
     pub fn set_screen(&self, screen: Screen) {
         *self.shared.screen.lock().unwrap_or_else(|e| e.into_inner()) = Some(screen);
         self.send(ViewCmd::Place((screen.window_x + screen.view_x) as f32, (screen.window_y + screen.view_y) as f32))
+    }
+    /// The modifier keys and the buttons of the mouse (as `MouseEvent.buttons`: 1 left, 2 right,
+    /// 4 middle, 8 back, 16 forward) that are held just before the next pointer event, whichever
+    /// view it is for. For all views at once: to be told whenever it is not what the last key
+    /// or button said, since a view hears nothing of those that went elsewhere.
+    pub fn held(&self, modifiers: keys::Modifiers, buttons: u16) {
+        self.send(ViewCmd::Held(modifiers, buttons))
     }
     /// Pointer positions are in device pixels from the view's top left corner.
     pub fn mouse_move(&self, x: f32, y: f32) {

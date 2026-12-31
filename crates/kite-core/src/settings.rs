@@ -96,7 +96,6 @@ pub fn defaults() -> Map<String, Value> {
         // user agent ("own" | "iphone" | "ipad" | "android") and "touch" or "mouse".
         "devtools.deviceSize": "375 667 2 iphone touch",
         "browsing.formFill": true,
-        // Firefox: browser.tabs.min_inactive_duration_before_unload (10 min).
         "tabs.fillWidth": false,
         // Horizontal tabs drawn by the application style (Breeze, Oxygen, …) instead of Kite.
         "tabs.styleDrawn": false,
@@ -107,9 +106,9 @@ pub fn defaults() -> Map<String, Value> {
         // Speed dial: tiles the user added ([{url, title}], shown first) and
         // most-visited sites the user removed ([url]).
         "speeddial.showTiles": true,
+        "privacy.protocolHandlers": true,
         // In private windows, pages from the history: among the start page's
         // tiles, and among the address bar's suggestions.
-        "privacy.protocolHandlers": true,
         "privacy.privateHistoryTiles": false,
         "privacy.privateHistorySuggestions": false,
         "privacy.privateNotifications": false,  // from pages and downloads in private windows
@@ -127,6 +126,7 @@ pub fn defaults() -> Map<String, Value> {
         // whose keys the user changed (the defaults live in Main.qml).
         "shortcuts": {},
         "tabs.unloadInactive": true,
+        // (As Firefox's browser.tabs.min_inactive_duration_before_unload.)
         "tabs.unloadAfterMinutes": 10,
         "tabs.releaseIdleVideos": true,
         "tabs.keepAnimationFrames": true,
@@ -186,8 +186,6 @@ pub fn defaults() -> Map<String, Value> {
         // Downloads
         "downloads.directory": downloads,
         "downloads.askWhereToSave": false,
-        // Where Save Page As was last pointed ("": the downloads folder) and the kind of
-        // file picked there: "complete" | "html" | "mhtml". Save page (Ctrl+S) saves that kind.
         // Show web pages with kweb, Kite's own engine (experimental), instead of
         // QtWebEngine. A tab can be switched either way by hand.
         "engine.kweb": false,
@@ -238,6 +236,8 @@ pub fn defaults() -> Map<String, Value> {
         // Breeze's blue, whatever the desktop's is; pages can read the colour).
         "engine.kwebDesktopControls": true,
         "engine.kwebDesktopAccent": true,
+        // Where Save Page As was last pointed ("": the downloads folder) and the kind of
+        // file picked there: "complete" | "html" | "mhtml". Save page (Ctrl+S) saves that kind.
         "downloads.saveAsFolder": "",
         "downloads.saveAsFormat": "complete",
         "downloads.notifications": true,       // "Download complete", "Download failed" (and Plasma's download jobs)
@@ -281,9 +281,10 @@ pub fn defaults() -> Map<String, Value> {
 /// over on load (and written under the new key on the next save).
 const RENAMED: &[(&str, &str)] = &[("appearance.tabPosition", "tabs.position")];
 
-/// Settings whose meaning moved elsewhere.
+/// Kept in a profile that has been offered uBlock's lists, which older ones lacked.
 const UBLOCK_LISTS_KNOWN: &str = "adblock.ublockLists";
 
+/// Settings whose meaning moved elsewhere.
 fn migrate(values: &mut Map<String, Value>) {
     // "Open links in background tabs" was the opposite of "Switch to tabs
     // opened from links"; only the latter is left.
@@ -364,12 +365,8 @@ impl Settings {
         // session (after --factory, the session is still there). It's written
         // down at once, so quitting halfway brings the page back next time.
         let new = !path.exists() && !path.with_file_name("session.json").exists();
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(Value::Object(stored)) = serde_json::from_str::<Value>(&text) {
-                for (k, v) in stored {
-                    values.insert(RENAMED.iter().find(|(old, _)| *old == k).map_or(k, |(_, new)| (*new).to_owned()), v);
-                }
-            }
+        for (k, v) in crate::util::load_json::<Map<String, Value>>(&path).unwrap_or_default() {
+            values.insert(RENAMED.iter().find(|(old, _)| *old == k).map_or(k, |(_, new)| (*new).to_owned()), v);
         }
         migrate(&mut values);
         let s = Self { path, values };
@@ -401,6 +398,20 @@ impl Settings {
         }
         self.values.insert(key.to_owned(), value);
         self.save()
+    }
+
+    /// Several at once: all of them are written down, or none.
+    pub fn set_all(&mut self, changes: &[(String, Value)]) -> anyhow::Result<()> {
+        let before = self.values.clone();
+        self.values.extend(changes.iter().cloned());
+        if changes.iter().any(|(key, _)| key == "adblock.subscriptions") {
+            self.values.insert(UBLOCK_LISTS_KNOWN.into(), Value::Bool(true));
+        }
+        let saved = self.save();
+        if saved.is_err() {
+            self.values = before;
+        }
+        saved
     }
 
     /// Back to its default, or forgotten if it has none.
@@ -449,6 +460,22 @@ mod pip_shortcut {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_file_that_cant_be_read_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        for (n, broken) in ["{\"general.startup\": \"blank\",}", "[1, 2]"].iter().enumerate() {
+            std::fs::write(&path, broken).unwrap();
+            let mut s = Settings::load(path.clone());
+            // (Not a new profile, for having no settings that can be read.)
+            assert_eq!((s.get_str("general.startup").as_str(), s.get_str("general.welcome").as_str()), ("restore", "done"));
+            s.set("general.startup", serde_json::json!("speeddial")).unwrap();
+            let kept = path.with_file_name(["settings.json.damaged", "settings.json.damaged-2"][n]);
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), *broken);
+        }
+        assert_eq!(Settings::load(path).get_str("general.startup"), "speeddial");
+    }
+
+    #[test]
     fn resets_to_the_default_or_forgets() {
         let d = tempfile::tempdir().unwrap();
         let mut s = Settings::load(d.path().join("settings.json"));
@@ -459,6 +486,16 @@ mod tests {
         assert_eq!(s.get("general.startup"), defaults()["general.startup"]);
         assert_eq!(s.get("plugins.a.enabled"), Value::Null);
         assert_eq!(Settings::load(d.path().join("settings.json")).get("plugins.a.enabled"), Value::Null);
+    }
+
+    #[test]
+    fn many_are_set_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let mut s = Settings::load(path.clone());
+        s.set_all(&[("general.startup".into(), serde_json::json!("blank")), ("appearance.defaultZoom".into(), serde_json::json!(125))]).unwrap();
+        let again = Settings::load(path);
+        assert_eq!((again.get_str("general.startup").as_str(), again.get_i64("appearance.defaultZoom")), ("blank", 125));
     }
 
     #[test]

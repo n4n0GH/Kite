@@ -32,7 +32,9 @@ pub fn is_open(who: &Who) -> bool {
     })
 }
 
-/// Whether one of the site's notifications is shown now.
+/// Whether one of the site's notifications is shown now. (Of the site's pages anywhere: which
+/// container or private window showed it is not known here. Asked to tell a push that shows
+/// one from a push that doesn't, so at worst one more is let through.)
 pub fn shows_notification(who: &Who) -> bool {
     let origin = who.origin();
     script::notices::shows(&origin) || script::kept_notices::shows(&origin)

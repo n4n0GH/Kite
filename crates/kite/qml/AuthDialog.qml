@@ -65,7 +65,7 @@ Kirigami.Dialog {
             Layout.fillWidth: true
             QQC2.TextField { id: user; Kirigami.FormData.label: "Username:"; Layout.fillWidth: true; onAccepted: pass.forceActiveFocus() }
             Kirigami.PasswordField { id: pass; Kirigami.FormData.label: "Password:"; Layout.fillWidth: true; onAccepted: dlg.accept() }
-            QQC2.CheckBox { id: remember; text: "Remember this login"; visible: !dlg.tab || !dlg.tab.window.privateMode }
+            QQC2.CheckBox { id: remember; text: "Remember this login"; visible: !dlg.forProxy && (!dlg.tab || !dlg.tab.window.privateMode) }
         }
     }
 }

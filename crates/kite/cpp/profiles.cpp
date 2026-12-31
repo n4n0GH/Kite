@@ -1,5 +1,6 @@
 // The profile picker, shown by `kite --pick-profile` (see main.rs): its own
 // small process, as the profile has to be known before QtWebEngine starts.
+#include "kitebuf.h"
 #include <QApplication>
 #include <QBuffer>
 #include <QCheckBox>
@@ -39,8 +40,6 @@
 #include <functional>
 
 extern "C" {
-struct KiteBuf { unsigned char *ptr; size_t len; size_t cap; };
-void kite_buf_free(KiteBuf b);
 KiteBuf kite_profiles_json();
 KiteBuf kite_profile_create(const char *name, int child, const char *password);
 KiteBuf kite_parental_verify(const char *password);
@@ -55,9 +54,7 @@ void kite_profiles_set_ask(int ask);
 
 static QString take(KiteBuf b)
 {
-    const QString s = QString::fromUtf8(reinterpret_cast<const char *>(b.ptr), qsizetype(b.len));
-    kite_buf_free(b);
-    return s;
+    return QString::fromUtf8(takeBuf(b));
 }
 
 namespace {

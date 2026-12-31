@@ -1,7 +1,8 @@
 # Architecture
 
-Kite is a web browser with a Rust core, a QML interface and QtWebEngine (Chromium) rendering the
-pages. It's modelled on Falkon, and several QML files still name the Falkon class they correspond
+Kite is a web browser with a Rust core, a QML interface and two engines that render the pages:
+QtWebEngine (Chromium), and kweb, Kite's own on Servo ([kweb.md](kweb.md)), which is chosen in
+Settings or for a tab. It's modelled on Falkon, and several QML files still name the Falkon class they correspond
 to. Extensions are Firefox WebExtensions, implemented by Kite itself rather than by Chromium.
 
 ## The layers
@@ -27,6 +28,10 @@ to. Extensions are Firefox WebExtensions, implemented by Kite itself rather than
 └───────────────────┘  └──────────────────────────────────────┘
 ```
 
+A tab that kweb shows has a `KwebView` (`cpp/kwebview.cpp`) where the drawing has the
+`WebEngineView`: it reaches the engine (`crates/kweb`) through `src/kwebview.rs`, and what its pages
+ask the network for is judged in `src/kweb_requests.rs`.
+
 **Where new code goes:** logic and data go in `kite-core`, where they can be tested without Qt. The
 `src/` layer exposes them to QML. C++ is only for what Qt offers no other way to reach. QML holds the
 interface and the state that belongs to it, such as which tabs a window has.
@@ -39,9 +44,11 @@ interface and the state that belongs to it, such as which tabs a window has.
 | `crates/kite-core/src/webext/` | The WebExtension platform |
 | `crates/kite-core/src/webext/js/` | The `browser.*` API and the scripts injected into pages |
 | `crates/kite-core/examples/` | Developer tools: `amo-install`, `dnr-check`, `kwallet-check` |
+| `crates/kweb/` | kweb, Kite's own engine on Servo, and its patches to Servo ([kweb.md](kweb.md)) |
+| `crates/kweb-*/` | What kweb is made of besides, each a part of its own: sound and video, calls, the camera, printing, the sandbox … (the table under "How it is built" in [kweb.md](kweb.md)) |
 | `crates/kite-bus/` | How Kite connects to the D-Bus buses (with zbus), shared by `kite-core`, `kweb-capture` and `kweb-push`: in a Flatpak also through `xdg-dbus-proxy` before 0.1.6, which zbus no longer minds by itself; and how the desktop's portals are asked |
 | `crates/kite/src/` | The QML singletons and the C ABI |
-| `crates/kite/src/js/` | Page scripts: fingerprint protection, wake lock, Web MIDI, scrollbars, Google sign-in identity, what the Page Info window asks a page |
+| `crates/kite/src/js/` | Page scripts: fingerprint protection, wake lock, Web MIDI, scrollbars, Google sign-in identity, the light look and the context menu on sites that want neither, pointer lock, kweb's developer tools, what the Page Info window asks a page |
 | `crates/kite/cpp/` | The C++ layer |
 | `crates/kite/qml/` | The interface, see [ui.md](ui.md) |
 | `crates/kite/plugins/` | Plugins that ship with Kite, see [plugins.md](plugins.md) |
@@ -101,8 +108,10 @@ are a `KiteBuf`, released with `kite_buf_free`.
 | `cpp/profiles.cpp` | The profile picker (cards, and the dialog that crops a profile's picture), and the dialog asking for the parent password |
 | `cpp/pointerlock.cpp` | Pointer lock for pages on Wayland: the compositor locks the pointer and reports its moves (pointer-constraints, relative-pointer), which `js/pointerlock.js` hands to the page |
 | `cpp/activation.cpp` | An xdg-activation token for a window Kite asks another program to show (Show in Folder) |
-| `cpp/kwebview.cpp` | `KwebView`, a page shown by kweb as a Qt Quick item (only in a build with kweb) |
-| `cpp/pixeledges.cpp` | `PixelEdges`, the edges in a picture of a kweb page for the developer tools' measuring (only in a build with kweb) |
+| `cpp/kwebview.cpp` | `KwebView`, a page shown by kweb as a Qt Quick item |
+| `cpp/access.cpp` | The pages kweb shows for screen readers, on the desktop's accessibility bus |
+| `cpp/desktopstyle.cpp` | The desktop's application style, and the one Kite draws its windows with |
+| `cpp/pixeledges.cpp` | `PixelEdges`, the edges in a picture of a kweb page for the developer tools' measuring |
 
 ### Web pages and the browser
 
@@ -136,7 +145,7 @@ instead (`qml/ExtBridge.qml`).
 | `search` | Search engines and address bar input (address or search?) |
 | `shown` | How addresses are shown where the user decides by them (address bar, link under the pointer, a site's questions, popup windows, history): a site's name that reads as another's ("аррӏе.com" in Cyrillic) as `xn--…`, by Unicode's security report (UTS 39) and much like Chromium; nothing invisible, no name and password before the host. `SiteInView.qml` keeps the end of a name longer than the field in view |
 | `sitesettings`, `privacy` | Per-site settings, with what a site was told when it asked to open links of a kind (mailto:, magnet:) and where such links then go, as QtWebEngine keeps neither past the session; tracking parameters and HTTPS upgrades |
-| `adblock`, `html_filters`, `filter_syntax`, `safebrowsing` | The built-in content blocker: filter lists, uBO's scriptlets (`resources/`), the rules Brave's engine drops (HTML filters; others put its way), and what each page gets (`page_plan`), which `WebTab.prepareAdblock` puts in the view's scripts before the page exists; dangerous-site protection |
+| `adblock`, `html_filters`, `filter_syntax`, `safebrowsing` | The built-in content blocker: filter lists, uBO's scriptlets (`resources/`), the rules Brave's engine drops (HTML filters; others put its way), and what each page gets (`page_plan`), which `Main.prepareAdblock` puts in the view's scripts before the page exists; dangerous-site protection |
 | `parental` | Parental controls: the parent password, child profiles and what each is held to, the site filter and its lists, safe search ([parental-controls.md](parental-controls.md)) |
 | `passwords`, `kwallet`, `formfill` | Saved logins and their backends; saved addresses |
 | `sealed` | Cookies sealed on disk, with a key kept in KDE Wallet ([below](#cookies-sealed-on-disk)) |
@@ -156,6 +165,12 @@ instead (`qml/ExtBridge.qml`).
 | `filemanager` | Show in Folder: asking the file manager (`org.freedesktop.FileManager1`, which the Flatpak may talk to), or the portal from inside a sandbox that doesn't allow that, to open a file's folder with the file selected. With the portal, the connection is kept until the request has ended: xdg-desktop-portal stops answering if the caller leaves while the file manager is still starting. The activation token for its window on Wayland comes from `cpp/activation.cpp` |
 | `net` | Kite's own requests (lists, suggestions, add-ons, what extensions fetch through Kite): whose certificates they accept, how long they wait, and the way out they take. `Route` is that way, from "privacy.proxy": one answer for Chromium's switches, Kite's own client, the certificate lookup and yt-dlp. A proxy that is asked for and can't be used is no way out at all, never the direct one |
 | `util` | Small helpers: timestamps as Falkon stores them, atomic file writes, a URL's host, safe names for files others named, and the names of QtWebEngine's spelling dictionaries (`resolve_spell_languages`; kweb's are `crates/kweb-spelling`) |
+| `camera`, `location` | The camera in the Flatpak, through the desktop's portal; where the user is, from GeoClue |
+| `fillfields` | Which saved login or address goes into which field, for kweb's pages |
+| `httpleads` | Where a site's http address leads, before the user is asked about it with HTTPS-only |
+| `lockedkey` | A key kept in memory that is never written to swap |
+| `settings_index` | What the Settings pages say, for searching them |
+| `speech_models`, `widevine` | Getting the models for speech to text; getting Google's Widevine, when the user asks for it |
 | `external` | Starting outside programs with Kite's environment and files kept from them: native messaging hosts and an external download manager (arguments split like a shell's, never run through one) |
 
 ### kite-core: the WebExtension platform
@@ -186,6 +201,15 @@ tested without a browser. See [An extension API call](#an-extension-api-call).
 | `ffi.rs` | The C ABI, serving `kite:` pages (`serve`) and intercepting requests (`kite_intercept`) |
 | `rpc.rs` | The API transport for extension pages in sub-frames, where the `QWebChannel` isn't available |
 | `native_hosts.rs` | The running native messaging hosts |
+| `kwebview.rs` | kweb for `cpp/kwebview.cpp`: the engine, its settings, the C functions a view is made of, and what its pages are served by Kite |
+| `kweb_requests.rs` | What becomes of the requests of kweb's pages: the content blocker's rules, extensions' and Kite's own, as `kite_intercept` does for QtWebEngine's |
+| `containers.rs` | What a container's pages keep, in both engines, and its going |
+| `sealed.rs` | QtWebEngine's cookies from and to the sealed store |
+| `siteanswers.rs` | What sites were answered when they asked for the user's location or to show notifications, for both engines |
+| `push.rs` | Push messages for kweb's service workers (`kweb-push`): when a site may get them, and telling its worker |
+| `pagesave.rs`, `errorreport.rs` | Saving a page kweb shows; the report that "copy" on an error page makes |
+| `access.rs`, `devstats.rs` | kweb's pages for screen readers (with `cpp/access.cpp`); the figures of the developer tools' performance part |
+| `dictation.rs`, `translator.rs`, `widevine.rs`, `ytdlp.rs` | What the windows show of these, and their downloads: speech to text, offline translation, Google's Widevine, the video download plugin's yt-dlp |
 | `startpage.rs` | The `kite:start` page |
 
 ### The main QML objects
@@ -217,10 +241,11 @@ inside Qt. Keep this structure.
 
 ### A request
 
-Every request from a page goes through `KiteInterceptor` to `kite_intercept` in `ffi.rs`, **on the UI
-thread, so anything slow there stutters the interface and video**. In order, it handles:
-dangerous-site protection for page loads, tracking parameters and HTTPS upgrades, `webRequest`
-listeners and `declarativeNetRequest`, then the content blocker.
+Every request from a page QtWebEngine shows goes through `KiteInterceptor` to `kite_intercept` in `ffi.rs`, **on the UI
+thread, so anything slow there stutters the interface and video**. In order, it handles: private
+windows in a child's profile that may have none, the child's list of sites, dangerous-site protection for page loads, tracking parameters and HTTPS upgrades, `webRequest`
+listeners and `declarativeNetRequest`, then the content blocker. The requests of kweb's pages are
+judged by the same rules, away from the UI thread (`kweb_requests.rs`).
 
 ### A kite: page
 
@@ -228,7 +253,7 @@ listeners and `declarativeNetRequest`, then the content blocker.
 which matches on the page name:
 
 `kite:start` (with `speeddial`, `newtab` and `home`), `kite:search`, `kite:favicon`, `kite:startpage/…`,
-`kite:reader`, `kite:dangerous`, `kite:https-only` and `kite:config`.
+`kite:reader`, `kite:dangerous`, `kite:blocked` (parental controls), `kite:https-only`, `kite:welcome` and `kite:config`.
 
 `kite:certificate` is the exception. It answers later from C++, after its own TLS connection. Any web
 page can link to a `kite:` address, so pages that act on their parameters check the request's
@@ -357,6 +382,7 @@ profiles/<name>/
     browsedata.db     history, icons, search engines, site settings
     bookmarks.json    bookmark tree
     session.json      last session, closed tabs and windows
+    sessions.json     sessions saved under a name
     profile.lock      held by the Kite that has the profile open
     avatar.png        the profile's picture, if it has one
     instance.sock     where that Kite takes URLs from others started on the profile
@@ -367,7 +393,9 @@ profiles/<name>/
                       unsealed, Chromium's own Cookies database
     webengine-containers/<id>/   the same, a container's
     kweb/             kweb's: cookie jar (cookie_jar.json.sealed), local storage (kweb/containers/<id>/: a container's)
-    containers-removed.json      removed containers, whose folders go at the next start
+parental.json             parental controls: the parent password (hashed) and what each child may do
+sitefilter/               the site filter's lists, for all child profiles
+speech-models/            models that turn speech into text
 profiles.json             the picker's choices: ask at startup, the profile picked last, the default profile's name
 logs/<profile>/           kite.log, kite.prev.log, last-crash.txt (logs/private/ for --private)
 native-messaging-hosts/   Kite's own native messaging manifests

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 pub const API: &str = "https://addons.mozilla.org/api/v5";
 /// Kite identifies as Firefox to AMO so it is offered Firefox-compatible files.
-pub const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 Kite/0.1";
+pub static USER_AGENT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("{} Kite/0.1", crate::util::firefox_user_agent_now()));
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct AmoAddon {
@@ -90,7 +90,7 @@ pub fn parse_addon(v: &Value) -> AmoAddon {
 }
 
 fn get_json(url: &str) -> anyhow::Result<Value> {
-    let mut resp = crate::net::agent().get(url).header("User-Agent", USER_AGENT).header("Accept", "application/json").call()?;
+    let mut resp = crate::net::agent().get(url).header("User-Agent", USER_AGENT.as_str()).header("Accept", "application/json").call()?;
     Ok(resp.body_mut().read_json()?)
 }
 
@@ -131,7 +131,7 @@ pub fn download(url: &str, expected_hash: &str) -> anyhow::Result<Vec<u8>> {
     }
     // (Over https all the way: a redirect to plain http isn't followed.)
     let agent: ureq::Agent = crate::net::config().https_only(true).build().into();
-    let mut resp = agent.get(url).header("User-Agent", USER_AGENT).call()?;
+    let mut resp = agent.get(url).header("User-Agent", USER_AGENT.as_str()).call()?;
     let bytes = resp.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec()?;
     if let Some(hex) = expected_hash.strip_prefix("sha256:") {
         let got = sha256_hex(&bytes);

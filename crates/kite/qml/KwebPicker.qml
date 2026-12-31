@@ -21,11 +21,14 @@ QQC2.Popup {
     // Seconds where the input counts them.
     readonly property bool hasSeconds: hasTime && (request.step === 0 || request.step % 60 !== 0 || /:\d\d:\d\d/.test(request.value))
 
-    // What is shown and chosen: a year and a month (0 to 11) for the calendar, a day
-    // (0: none chosen), a week, and the time.
+    // What is shown, a year and a month (0 to 11) for the calendar, and what is chosen: a day
+    // (0: none), a week, and the time.
     property int year: new Date().getFullYear()
     property int month: new Date().getMonth()
+    // (The day with a month and a year of its own: others may be looked at.)
     property int day: 0
+    property int dayMonth: month
+    property int dayYear: year
     property int week: 0
     property int weekYear: 0
     property bool answered: false
@@ -66,7 +69,7 @@ QQC2.Popup {
         if (!allowed(y, m, d)) return
         if (kind === "date") answer(dateText(y, m, d))
         else if (kind === "week") { const w = isoWeek(y, m, d); answer(pad(w[0], 4) + "-W" + pad(w[1])) }
-        else { year = y; month = m; day = d }
+        else { year = dayYear = y; month = dayMonth = m; day = d }
     }
     Component.onCompleted: {
         const v = request.value || ""
@@ -76,6 +79,8 @@ QQC2.Popup {
         else if ((m = /^(\d{4,})-(\d\d)$/.exec(v))) { year = +m[1]; month = +m[2] - 1; day = 1 }
         const now = new Date()
         if (kind === "datetime-local" && day === 0) day = now.getDate()
+        dayYear = year; dayMonth = month
+        if (kind === "datetime-local" && !allowed(year, month, day)) day = 0
         if ((m = /(\d\d):(\d\d)(?::(\d\d))?/.exec(v))) { hours.value = +m[1]; minutes.value = +m[2]; seconds.value = +(m[3] || 0) }
         else { hours.value = now.getHours(); minutes.value = now.getMinutes() }
     }
@@ -120,7 +125,7 @@ QQC2.Popup {
             }
             Item { visible: pop.kind === "month"; Layout.fillWidth: true }
             QQC2.SpinBox {
-                id: yearBox
+                Accessible.name: "Year"
                 from: 1; to: 9999
                 editable: true
                 value: pop.year
@@ -179,7 +184,7 @@ QQC2.Popup {
                     required property var model
                     readonly property bool inWeek: pop.kind === "week" && pop.week > 0
                         && pop.isoWeek(model.year, model.month, model.day)[0] === pop.weekYear && pop.isoWeek(model.year, model.month, model.day)[1] === pop.week
-                    readonly property bool chosen: inWeek || (pop.kind !== "week" && pop.day === model.day && pop.month === model.month && pop.year === model.year)
+                    readonly property bool chosen: inWeek || (pop.kind !== "week" && pop.day === model.day && pop.dayMonth === model.month && pop.dayYear === model.year)
                     implicitWidth: Kirigami.Units.gridUnit * 2
                     implicitHeight: Kirigami.Units.gridUnit * 1.6
                     enabled: pop.allowed(model.year, model.month, model.day)
@@ -207,7 +212,7 @@ QQC2.Popup {
                     required property int index
                     Layout.fillWidth: true
                     text: Qt.locale().standaloneMonthName(index, Locale.ShortFormat)
-                    highlighted: pop.day > 0 && pop.month === index
+                    highlighted: pop.day > 0 && pop.dayMonth === index && pop.dayYear === pop.year
                     enabled: {
                         const text = pop.pad(pop.year, 4) + "-" + pop.pad(index + 1)
                         return (!pop.request.min || text >= pop.request.min) && (!pop.request.max || text <= pop.request.max)
@@ -221,11 +226,11 @@ QQC2.Popup {
         RowLayout {
             visible: pop.hasTime
             Layout.alignment: Qt.AlignHCenter
-            QQC2.SpinBox { id: hours; from: 0; to: 23; editable: true; wrap: true; textFromValue: v => pop.pad(v) }
+            QQC2.SpinBox { id: hours; Accessible.name: "Hours"; from: 0; to: 23; editable: true; wrap: true; textFromValue: v => pop.pad(v) }
             QQC2.Label { text: ":" }
-            QQC2.SpinBox { id: minutes; from: 0; to: 59; editable: true; wrap: true; textFromValue: v => pop.pad(v) }
+            QQC2.SpinBox { id: minutes; Accessible.name: "Minutes"; from: 0; to: 59; editable: true; wrap: true; textFromValue: v => pop.pad(v) }
             QQC2.Label { text: ":"; visible: pop.hasSeconds }
-            QQC2.SpinBox { id: seconds; visible: pop.hasSeconds; from: 0; to: 59; editable: true; wrap: true; textFromValue: v => pop.pad(v) }
+            QQC2.SpinBox { id: seconds; Accessible.name: "Seconds"; visible: pop.hasSeconds; from: 0; to: 59; editable: true; wrap: true; textFromValue: v => pop.pad(v) }
         }
 
         RowLayout {
@@ -252,7 +257,7 @@ QQC2.Popup {
                 icon.name: "dialog-ok"
                 highlighted: true
                 enabled: pop.kind === "time" || pop.day > 0
-                onClicked: pop.answer(pop.kind === "time" ? pop.timeText() : pop.dateText(pop.year, pop.month, pop.day) + "T" + pop.timeText())
+                onClicked: pop.answer(pop.kind === "time" ? pop.timeText() : pop.dateText(pop.dayYear, pop.dayMonth, pop.day) + "T" + pop.timeText())
             }
         }
     }

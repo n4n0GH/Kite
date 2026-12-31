@@ -2,12 +2,13 @@
 //! hears. One probe for the program, while a microphone with the canceller is open; what calls
 //! play (`Echo::push`) is mixed into it.
 
+use crate::lock;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app::AppSrc;
 use kweb_bridge::Role;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 /// The name `webrtcdsp` finds it by.
 pub(crate) const PROBE: &str = "kweb-echo";
@@ -20,10 +21,6 @@ struct Probe {
 
 static PROBE_NOW: Mutex<Weak<Mutex<Probe>>> = Mutex::new(Weak::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
-
-fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
-    what.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// Held by a microphone that cancels echoes: the probe is there for as long as one is.
 pub(crate) struct Listening(#[allow(dead_code)] Arc<Mutex<Probe>>);
@@ -99,13 +96,16 @@ impl Echo {
             let Ok(convert) = convert else { return };
             let added = probe.pipeline.add_many([source.upcast_ref::<gst::Element>(), &convert]).is_ok() && source.link(&convert).is_ok();
             let pad = probe.mixer.request_pad_simple("sink_%u");
-            let (true, Some(pad), Some(out)) = (added, pad, convert.static_pad("src")) else { return };
-            if out.link(&pad).is_err() {
+            let linked = added && pad.as_ref().zip(convert.static_pad("src")).is_some_and(|(pad, out)| out.link(pad).is_ok());
+            let (true, Some(pad)) = (linked, &pad) else {
+                // (Not left there: the next piece of sound tries again.)
+                pad.iter().for_each(|pad| probe.mixer.release_request_pad(pad));
+                let _ = probe.pipeline.remove_many([source.upcast_ref::<gst::Element>(), &convert]);
                 return;
-            }
+            };
             let _ = convert.sync_state_with_parent();
             let _ = source.sync_state_with_parent();
-            probe.inputs.push((self.id, source, pad));
+            probe.inputs.push((self.id, source, pad.clone()));
         }
         if let Some((_, source, _)) = probe.inputs.iter().find(|(id, ..)| *id == self.id) {
             if let (Some(caps), Some(buffer)) = (sample.caps(), sample.buffer()) {

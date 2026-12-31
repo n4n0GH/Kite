@@ -230,14 +230,18 @@ pub fn open(whose: Whose, gone: impl FnOnce() + Send + 'static) -> std::io::Resu
     let link = Link::start(
         ours,
         &format!("page process {number}"),
+        Some(PATIENCE),
         move |link, packet| {
             CALLER.with(|caller| *caller.borrow_mut() = Some((number, from.clone())));
             from_a_page(link, packet);
         },
         move || {
-            locked(&PAGES).remove(&number);
+            let system = locked(&PAGES).remove(&number).and_then(|page| page.system);
             for told in GONE.read().unwrap_or_else(|e| e.into_inner()).iter() {
                 told(number);
+            }
+            if let Some(system) = system {
+                see_it_end(number, system);
             }
             gone();
         },
@@ -251,6 +255,26 @@ pub fn open(whose: Whose, gone: impl FnOnce() + Send + 'static) -> std::io::Resu
     link.send(Kind::Ready, "", 0, &[], Vec::new());
     pages.insert(number, Page { whose, link, system: None });
     Ok(Door { number, child })
+}
+
+/// How long Kite waits for a page process to read what it is told.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Its end of the bridge is closed. A sound process is ending then; one that isn't would live
+/// on, out of reach. (Nobody has asked the system yet what became of it, so the number is its.)
+fn see_it_end(number: u64, system: u32) {
+    use rustix::process::{waitid, Pid, Signal, WaitId, WaitIdOptions};
+    let Some(process) = Pid::from_raw(system as i32) else { return };
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < std::time::Duration::from_secs(5) {
+        let ended = waitid(WaitId::Pid(process), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT);
+        if !matches!(ended, Ok(None)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    log::error!("Page process {number} has left the bridge and goes on: it is ended");
+    let _ = rustix::process::kill_process(process, Signal::KILL);
 }
 
 /// How much Kite has told the page process of this number: with something that reaches it
@@ -293,12 +317,45 @@ pub fn whose(number: u64) -> Option<Arc<Whose>> {
     locked(&PAGES).get(&number).map(|page| page.whose.clone())
 }
 
+/// (Whatever becomes of it the process hears: it waits for the answer, and so do its pages.)
 fn answer_with(heard: &HeardFn, link: &Link, packet: &Packet) {
-    let answer = heard(packet);
+    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| heard(packet))).unwrap_or_else(|_| {
+        log::error!("kweb: what hears \"{}\" panicked", packet.topic);
+        None
+    });
     if packet.kind == Kind::Question {
-        match answer {
-            Some((bytes, handed)) => link.send(Kind::Answer, "", packet.number, &bytes, handed),
-            None => link.send(Kind::NoAnswer, "", packet.number, &[], Vec::new()),
+        let answered = answer.is_some_and(|(bytes, handed)| link.send(Kind::Answer, "", packet.number, &bytes, handed));
+        if !answered {
+            link.send(Kind::NoAnswer, "", packet.number, &[], Vec::new());
+        }
+    }
+}
+
+/// The questions a process is being answered on threads of their own, no more than so many.
+static SLOW_ONES: LazyLock<Mutex<HashMap<u64, usize>>> = LazyLock::new(Default::default);
+const MOST_SLOW_ONES: usize = 512;
+
+struct SlowOne(u64);
+
+impl SlowOne {
+    fn begun(process: u64) -> Option<SlowOne> {
+        let mut all = locked(&SLOW_ONES);
+        let of_it = all.entry(process).or_default();
+        (*of_it < MOST_SLOW_ONES).then(|| {
+            *of_it += 1;
+            SlowOne(process)
+        })
+    }
+}
+
+impl Drop for SlowOne {
+    fn drop(&mut self) {
+        let mut all = locked(&SLOW_ONES);
+        if let Some(of_it) = all.get_mut(&self.0) {
+            *of_it -= 1;
+            if *of_it == 0 {
+                all.remove(&self.0);
+            }
         }
     }
 }
@@ -317,14 +374,28 @@ fn from_a_page(link: &Arc<Link>, packet: Packet) {
             if !slow {
                 return answer_with(&*heard, link, &packet);
             }
-            let (link, caller) = (link.clone(), caller());
-            let topic = packet.topic.clone();
-            let on_its_own = move || {
-                CALLER.with(|own| *own.borrow_mut() = caller);
-                answer_with(&*heard, &link, &packet);
+            let caller = caller();
+            let unanswered = |why: &str| {
+                log::error!("kweb: no thread to answer \"{}\" on: {why}", packet.topic);
+                if packet.kind == Kind::Question {
+                    link.send(Kind::NoAnswer, "", packet.number, &[], Vec::new());
+                }
             };
-            if let Err(error) = std::thread::Builder::new().name("kweb-answer".into()).spawn(on_its_own) {
-                log::error!("kweb: no thread to answer \"{topic}\" on: {error}");
+            let Some(one) = SlowOne::begun(caller.as_ref().map_or(0, |(process, _)| *process)) else {
+                return unanswered("too many at once");
+            };
+            let (given, packet_there) = std::sync::mpsc::channel::<Packet>();
+            let its_link = link.clone();
+            let on_its_own = move || {
+                let _one = one;
+                CALLER.with(|own| *own.borrow_mut() = caller);
+                if let Ok(packet) = packet_there.recv() {
+                    answer_with(&*heard, &its_link, &packet);
+                }
+            };
+            match std::thread::Builder::new().name("kweb-answer".into()).spawn(on_its_own) {
+                Ok(_) => drop(given.send(packet)),
+                Err(error) => unanswered(&error.to_string()),
             }
         }
         _ => log::warn!("kweb: a page process sent what only Kite sends"),
@@ -382,6 +453,8 @@ pub fn enter(door: std::os::fd::OwnedFd, known: &Known, gone: impl FnOnce() + Se
     let link = Link::start(
         door,
         "kite",
+        // (Kite is asked, and waited for.)
+        None,
         move |_, packet| {
             HEARS_KITE.set(true);
             from_kite(packet, &mut ready);

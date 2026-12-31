@@ -165,7 +165,13 @@ impl Manifest {
         }
 
         let background = raw.get("background").map(|b| Background {
-            scripts: strs(b.get("scripts")).into_iter().chain(strs(b.get("service_worker"))).map(|p| norm_path(&p)).collect(),
+            // (For Firefox and for Chrome, often the same file: `scripts` is ours.)
+            scripts: Some(strs(b.get("scripts")))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| strs(b.get("service_worker")))
+                .iter()
+                .map(|p| norm_path(p))
+                .collect(),
             page: b.get("page").and_then(Value::as_str).map(norm_path),
             is_module: s(b, "type") == "module",
             persistent: b.get("persistent").and_then(Value::as_bool).unwrap_or(mv == 2),

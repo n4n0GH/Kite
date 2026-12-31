@@ -35,14 +35,21 @@ pub struct Downloads {
 
 impl Downloads {
     pub fn load(path: PathBuf) -> Self {
-        let mut items: Vec<DownloadRecord> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut items: Vec<DownloadRecord> = crate::util::load_json(&path).unwrap_or_default();
         // Anything still "in progress" from a previous run was interrupted.
+        let mut changed = false;
         for i in &mut items {
             if i.state == "in_progress" {
                 i.state = "interrupted".into();
+                i.finished = crate::util::now_ms();
+                changed = true;
             }
         }
-        Self { path, items }
+        let loaded = Self { path, items };
+        if changed {
+            let _ = loaded.save();
+        }
+        loaded
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -55,32 +62,53 @@ impl Downloads {
         self.items.iter().map(|i| i.id).max().unwrap_or(0) + 1
     }
 
+    /// Adds one, or puts it in the place of the one with its id. (Not written down for
+    /// how far it has got: that comes twice a second for each that runs, says nothing in
+    /// the next run, and the disk is busy just then. Nor for a private one, which isn't
+    /// saved at all.)
     pub fn upsert(&mut self, rec: DownloadRecord) {
-        match self.items.iter_mut().find(|i| i.id == rec.id) {
-            Some(i) => *i = rec,
-            None => self.items.insert(0, rec),
+        let unsaved = |old: &DownloadRecord| rec.private && old.private || DownloadRecord { received: rec.received, total: rec.total, ..old.clone() } == rec;
+        let save = match self.items.iter_mut().find(|i| i.id == rec.id) {
+            Some(i) => {
+                let save = !unsaved(i);
+                *i = rec;
+                save
+            }
+            None => {
+                let save = !rec.private;
+                self.items.insert(0, rec);
+                save
+            }
+        };
+        if save {
+            let _ = self.save();
         }
-        let _ = self.save();
     }
 
     /// What downloads that failed left beside their files, of a run that did not clean
     /// up after itself (a crash, or a version that left them): the file with `.part`
     /// (kweb's) or `.download` (QtWebEngine's) after its name. Nothing can go on with
     /// those in a new run. For the start of a run, before any download of its own.
-    /// (Not a plugin's: those can be gone on with, and go when they leave the list.)
+    /// (Not a plugin's: those can be gone on with, and go when they leave the list. Nor a
+    /// file changed after the download ended: that is another program's, or another
+    /// profile's, of the same name.)
     pub fn remove_parts(&self) {
+        let of = |i: &DownloadRecord, m: &std::fs::Metadata| {
+            let changed = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+            m.is_file() && changed <= i.finished + 60_000
+        };
         for i in self.items.iter().filter(|i| i.state == "interrupted" && !i.path.is_empty() && i.by.is_empty()) {
             for ending in [".part", ".download"] {
                 let part = format!("{}{ending}", i.path);
-                if std::fs::symlink_metadata(&part).is_ok_and(|m| m.is_file()) {
+                if std::fs::symlink_metadata(&part).is_ok_and(|m| of(i, &m)) {
                     let _ = std::fs::remove_file(&part);
                 }
             }
         }
     }
 
-    pub fn remove(&mut self, id: u64) {
-        self.drop_where(|i| i.id == id);
+    pub fn remove(&mut self, ids: &[u64]) {
+        self.drop_where(|i| ids.contains(&i.id));
         let _ = self.save();
     }
 
@@ -102,8 +130,9 @@ impl Downloads {
         self.drop_where(|i| i.private && i.state != "in_progress");
     }
 
-    pub fn clear_finished(&mut self) {
-        self.drop_where(|i| i.state != "in_progress");
+    /// Those that don't run any more, begun or ended at `since` or later (0: all).
+    pub fn clear_finished(&mut self, since: i64) {
+        self.drop_where(|i| i.state != "in_progress" && i.finished.max(i.started) >= since);
         let _ = self.save();
     }
 }
@@ -198,10 +227,10 @@ mod tests {
         d.upsert(video(1, "interrupted"));
         d.upsert(video(2, "in_progress"));
         d.remove_parts();
-        d.remove(1);
+        d.remove(&[1]);
         assert_eq!(left().len(), pieces.len() + with_folder.len());
         d.upsert(video(2, "interrupted"));
-        d.clear_finished();
+        d.clear_finished(0);
         assert_eq!(left(), with_folder);
     }
 
@@ -225,6 +254,37 @@ mod tests {
     }
 
     #[test]
+    fn how_far_a_download_has_got_isnt_written_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("downloads.json");
+        let mut d = Downloads::load(path.clone());
+        d.upsert(rec(1, "https://a.example/a", false, "in_progress"));
+        std::fs::remove_file(&path).unwrap();
+        d.upsert(DownloadRecord { received: 10, total: 20, ..rec(1, "https://a.example/a", false, "in_progress") });
+        d.upsert(rec(2, "https://secret.example/b", true, "in_progress"));
+        d.upsert(rec(2, "https://secret.example/b", true, "complete"));
+        assert!(!path.exists());
+        assert_eq!(d.items[1].received, 10);
+        d.upsert(DownloadRecord { received: 20, total: 20, ..rec(1, "https://a.example/a", false, "complete") });
+        assert_eq!(Downloads::load(path).items[0].received, 20);
+    }
+
+    #[test]
+    fn the_list_is_cleared_from_a_time_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Downloads::load(dir.path().join("downloads.json"));
+        let at = |id: u64, state: &str, started: i64, finished: i64| DownloadRecord { started, finished, ..rec(id, "https://a.example/", false, state) };
+        d.upsert(at(1, "complete", 10, 20));
+        d.upsert(at(2, "complete", 10, 60));
+        d.upsert(at(3, "interrupted", 55, 0));
+        d.upsert(at(4, "in_progress", 55, 0));
+        d.clear_finished(50);
+        assert_eq!(d.items.iter().map(|i| i.id).collect::<Vec<_>>(), [4, 1]);
+        d.clear_finished(0);
+        assert_eq!(d.items.iter().map(|i| i.id).collect::<Vec<_>>(), [4]);
+    }
+
+    #[test]
     fn parts_of_failed_downloads_go_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
@@ -233,11 +293,17 @@ mod tests {
         }
         let path = dir.path().join("downloads.json");
         let mut d = Downloads::load(path.clone());
-        let with = |id: u64, name: &str, state: &str| DownloadRecord { path: at(name), ..rec(id, "https://x.example/", false, state) };
+        let with = |id: u64, name: &str, state: &str| DownloadRecord {
+            path: at(name),
+            finished: crate::util::now_ms(),
+            ..rec(id, "https://x.example/", false, state)
+        };
         d.upsert(with(1, "a.bin", "in_progress"));
         d.upsert(with(2, "b.bin", "interrupted"));
         d.upsert(with(3, "c.bin", "complete"));
         d.upsert(with(4, "d.bin", "cancelled"));
+        // (One that failed yesterday: what has its name today is not of it.)
+        d.upsert(DownloadRecord { finished: crate::util::now_ms() - 86_400_000, ..with(5, "other", "interrupted") });
         // (As the next run finds them: what was under way has failed.)
         let d = Downloads::load(path);
         d.remove_parts();

@@ -107,7 +107,13 @@ impl TextHistory {
         }
         self.redo.clear();
         match self.undo.last_mut() {
-            Some(last) if !self.closed && last.takes(&edit) => last.take(edit),
+            Some(last) if !self.closed && last.takes(&edit) => {
+                last.take(edit);
+                // (What was composed was given up: there is nothing to undo.)
+                if last.removed.is_empty() && last.inserted.is_empty() {
+                    self.undo.pop();
+                }
+            }
             _ => self.undo.push(edit),
         }
         self.closed = false;
@@ -301,6 +307,16 @@ mod tests {
         assert_eq!(field.text, "aかな");
         field.undo();
         assert_eq!(field.text, "a");
+    }
+
+    #[test]
+    fn what_was_composed_and_given_up_is_no_step() {
+        let mut field = Field::new("");
+        field.edit(0, 0, "abc", EditKind::Typing);
+        field.edit(3, 3, "k", EditKind::Composing);
+        field.edit(3, 4, "", EditKind::Composing);
+        field.undo();
+        assert_eq!(field.text, "");
     }
 
     #[test]

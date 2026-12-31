@@ -33,7 +33,8 @@ QQC2.Menu {
             property var node
             text: PlainText.menuText(node.title || node.url)
             icon.name: "text-html"
-            onTriggered: menu.bar.open(node.url, 0)
+            ClickKeys { id: keys }
+            onTriggered: menu.bar.open(node.url, keys.take())
         }
     }
     property Component subComp: Qt.createComponent("org.kde.kite", "BookmarkFolderMenu")

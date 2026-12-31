@@ -311,7 +311,7 @@ function __kiteMakeAPI(cfg, transport) {
   };
   const i18n = { getMessage, getUILanguage: () => cfg.locale.replace('_', '-'), ...stub('i18n', ['getAcceptLanguages', 'detectLanguage']) };
   const extension = {
-    getURL, get lastError() { return lastError; }, inIncognitoContext: false,
+    getURL, get lastError() { return lastError; }, inIncognitoContext: !!cfg.inPrivate,
     getViews: () => [], getBackgroundPage: () => null,
     ...stub('extension', ['isAllowedIncognitoAccess', 'isAllowedFileSchemeAccess']),
     sendMessage: (...a) => runtime.sendMessage(...a), onMessage: runtime.onMessage, onRequest: runtime.onMessage,
@@ -402,7 +402,7 @@ function __kiteMakeAPI(cfg, transport) {
         ...stub('contextualIdentities', ['get', 'query', 'create', 'update', 'move', 'remove', 'getSupportedColors', 'getSupportedIcons']),
         ...events('contextualIdentities', ['onCreated', 'onUpdated', 'onRemoved']),
       } } : {}),
-      identity: { getRedirectURL: (p) => 'https://' + cfg.id.replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, 32) + '.extensions.allizom.org/' + (p || ''), launchWebAuthFlow: (d) => call('identity.launchWebAuthFlow', d) },
+      identity: { getRedirectURL: (p) => 'https://' + cfg.redirectHost + '/' + (p || ''), launchWebAuthFlow: (d) => call('identity.launchWebAuthFlow', d) },
       privacy: { network: {}, services: {}, websites: {} },
       proxy: { settings: {}, onRequest: ev('proxy.onRequest'), onError: ev('proxy.onError') },
       browserSettings: {},

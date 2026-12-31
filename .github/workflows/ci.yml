@@ -22,9 +22,10 @@ on:
     - cron: "17 5 * * 1"
   workflow_dispatch:
 
-# (A newer push to the same branch makes an older run of it pointless.)
+# (A newer push to the same branch makes an older run of it pointless. Not the weekly run
+# for the advisories, nor that one the tests of a push.)
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

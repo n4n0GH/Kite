@@ -84,6 +84,8 @@
     if (el !== current) {
       if (el.paused || !worthControlling(el)) return;
       current = el;
+      // (Taken out of the page it pauses, which the document doesn't hear.)
+      if (!KWEB) el.addEventListener('pause', onMedia);
     }
     schedule();
   }

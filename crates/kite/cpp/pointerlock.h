@@ -15,6 +15,7 @@
 
 class QWindow;
 struct wl_pointer;
+struct wl_seat;
 struct wl_surface;
 struct zwp_pointer_constraints_v1;
 struct zwp_relative_pointer_manager_v1;
@@ -37,7 +38,7 @@ public:
 
     // Ask the compositor to lock the pointer where it is, in `window`, for
     // `owner`. "" when asked (locked() or unlocked() follows), else why not.
-    // `unadjusted`: movement without the pointer acceleration.
+    // `unadjusted`: movement without the pointer acceleration. Another lock before it ends.
     Q_INVOKABLE QString lock(QObject *window, QObject *owner, bool unadjusted);
     // End the lock (or the request), if there is one.
     Q_INVOKABLE void unlock();
@@ -48,7 +49,8 @@ public:
 
     // Wayland callbacks (pointerlock.cpp).
     void pointerEntered(wl_surface *surface) { m_surface = surface; }
-    void pointerLeft(wl_surface *surface) { if (m_surface == surface) m_surface = nullptr; }
+    // (Without a surface when its window is gone already.)
+    void pointerLeft(wl_surface *surface) { if (!surface || m_surface == surface) m_surface = nullptr; }
     void lockActivated();
     void lockDeactivated();
     void relativeMotion(double dx, double dy, double dxRaw, double dyRaw);
@@ -69,12 +71,18 @@ protected:
 
 private:
     QString setUp();
+    void takePointer(wl_seat *seat, wl_pointer *qtPointer);
+    // Forgets the surface the pointer is over when its window goes (the whole time).
+    class SurfaceWatch;
+    SurfaceWatch *m_watch = nullptr;
     void end(const QString &why);
     void flush();
 
     bool m_setUp = false;
     QString m_unavailable;
     wl_pointer *m_pointer = nullptr;
+    // Qt's own when m_pointer was made: another once a mouse was plugged in again.
+    wl_pointer *m_qtPointer = nullptr;
     wl_surface *m_surface = nullptr;
     zwp_pointer_constraints_v1 *m_constraints = nullptr;
     zwp_relative_pointer_manager_v1 *m_relativeManager = nullptr;

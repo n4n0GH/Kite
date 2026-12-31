@@ -105,7 +105,8 @@ pub fn known(known: &mut kweb_bridge::Known) {
 }
 
 /// The folders a page process has to read for a CDM: that of the one there is, and the one it
-/// would be downloaded to.
+/// would be downloaded to (which is made if it isn't there: only what is there can be opened to
+/// a process).
 pub fn folders() -> Vec<PathBuf> {
     let own = FOLDER.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|own| std::fs::create_dir_all(own).is_ok());
     let there = library_here().and_then(|path| std::fs::canonicalize(path).ok()?.parent().map(Path::to_owned));
@@ -423,7 +424,7 @@ pub fn look_again() {
     *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// The version of the CDM that is used, as it says it.
+/// The version of the CDM that is on disk now, as it says it. (One that is running may be older.)
 pub fn version() -> Option<String> {
     let path = library()?;
     // SAFETY: the CDM's own function, which returns a string of its own.
@@ -665,6 +666,7 @@ fn run(path: &Path, commands: Receiver<Command>, ready: Sender<bool>) {
                     instance.stop_video();
                     // (Kept before the call, in which the CDM may already say that it is ready.)
                     instance.video_ready = Some(reply);
+                    instance.decoder = Some(decoder);
                     // SAFETY: the host of a live instance.
                     let status = unsafe {
                         kweb_cdm_video_start(
@@ -677,8 +679,10 @@ fn run(path: &Path, commands: Receiver<Command>, ready: Sender<bool>) {
                             if video.cbcs { 2 } else { 1 },
                         )
                     };
-                    instance.decoder = matches!(status, 0 | 6).then_some(decoder);
-                    // (6: told later.)
+                    // (6: told later, or it was already.)
+                    if !matches!(status, 0 | 6) {
+                        instance.decoder = None;
+                    }
                     if status != 6 {
                         if let Some(reply) = instance.video_ready.take() {
                             let _ = reply.send(if status == 0 { Ok(()) } else { Err(status) });
@@ -706,10 +710,11 @@ fn run(path: &Path, commands: Receiver<Command>, ready: Sender<bool>) {
                 Command::Destroy { instance } => {
                     if let Some(instance) = instances.remove(&instance) {
                         // (Its video decoder goes with it; one that waits for it is told.)
+                        // SAFETY: a live host, not called again: what it still has to do is dropped.
+                        unsafe { kweb_cdm_destroy(instance.host) };
+                        // (Afterwards: the CDM may still say something as it ends.)
                         crate::keys::forget(instance.media_keys);
                         LATER.with(|later| later.borrow_mut().timers.retain(|(_, host, _)| *host != instance.host));
-                        // SAFETY: a live host, not called again.
-                        unsafe { kweb_cdm_destroy(instance.host) };
                     }
                 }
             },
@@ -987,7 +992,12 @@ unsafe extern "C" fn kweb_cdm_file_load(owner: *mut c_void, name: *const c_char,
     let bytes = match &instance.storage {
         Storage::None => return false,
         Storage::Memory => instance.files.get(&name).cloned().unwrap_or_default(),
-        Storage::Folder(folder) => kweb_files::read(&folder.join(&name)).unwrap_or_default(),
+        // (One that isn't there is empty; one that can't be read is a fault.)
+        Storage::Folder(folder) => match kweb_files::read(&folder.join(&name)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return false,
+        },
     };
     let bytes = bytes.into_boxed_slice();
     // SAFETY: the host's out pointers; the bytes are given back with `kweb_cdm_free`.

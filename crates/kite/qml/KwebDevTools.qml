@@ -126,10 +126,15 @@ FocusScope {
         if (!p) { if (then) then(null); return }
         let list = ""
         for (let i = 0; i < args.length; i++) list += (i ? "," : "") + JSON.stringify(args[i] === undefined ? null : args[i])
-        const code = "Object.prototype.hasOwnProperty.call(globalThis,'__kdt')?__kdt." + method + "(" + list + "):'__kdt_missing'"
+        // (The numbers in what is asked are those of the document the tools know: another one,
+        // which came meanwhile, isn't asked with them.)
+        const ask = "__kdt." + method + "(" + list + ")"
+        const asked = method === "hello" || docToken === "" ? ask : "(__kdt.token===" + JSON.stringify(docToken) + "?" + ask + ":'__kdt_other')"
+        const code = "Object.prototype.hasOwnProperty.call(globalThis,'__kdt')?" + asked + ":'__kdt_missing'"
         const answer = r => {
             let v = null
-            if (typeof r === "string" && r !== "__kdt_missing") { try { v = JSON.parse(r) } catch (e) {} }
+            if (r === "__kdt_other") Qt.callLater(tools.sync)
+            else if (typeof r === "string" && r !== "__kdt_missing") { try { v = JSON.parse(r) } catch (e) {} }
             if (v && v.failed !== undefined) { console.warn("kweb developer tools:", method, "failed:", v.failed); v = null }
             if (then) then(v)
         }
@@ -142,27 +147,30 @@ FocusScope {
         })
     }
     // Finds out whether the document is still the one the tools know.
-    function sync() {
-        call("hello", [], r => {
-            if (!r || r.token === docToken) return
-            // (Another document's maps are another's; the first the tools see is the one
-            // they were asked for in, answers to come included.)
-            if (docToken !== "") { maps = {}; mapsAsked = {} }
-            docToken = r.token
-            generation++
-        })
+    function sync() { call("hello", [], meet) }
+    function meet(r) {
+        if (!r || r.token === docToken) return
+        // (Another document's maps are another's; the first the tools see is the one
+        // they were asked for in, answers to come included.)
+        if (docToken !== "") { maps = {}; mapsAsked = {} }
+        docToken = r.token
+        generation++
     }
     // Evaluates code in the page's own world, for the console: `then` gets {ok: the
     // value described} or {err: {message, stack, …}}, or null when nothing came back.
     function evaluate(code, then) {
         const p = page
         if (!p) { then(null); return }
-        // (The describing function must be there first.)
-        call("hello", [], () => p.runFormatted(code, world, r => {
-            let v = null
-            if (typeof r === "string") { try { v = JSON.parse(r) } catch (e) {} }
-            then(v)
-        }))
+        // (The describing function must be there first, and what it numbers be of the document
+        // the tools know.)
+        call("hello", [], is => {
+            meet(is)
+            p.runFormatted(code, world, r => {
+                let v = null
+                if (typeof r === "string") { try { v = JSON.parse(r) } catch (e) {} }
+                then(v)
+            })
+        })
     }
 
     Connections {
@@ -175,6 +183,14 @@ FocusScope {
             if (!m || typeof m.ev !== "string") return
             if (m.ev === "hover") tools.showBox(m.box)
             else if (m.ev === "picked") tools.picked(m.id)
+            else if (m.ev === "shown") {
+                // Back or Forward to a page that was kept: it comes without a load. (Known
+                // before or not, it is read afresh: nothing was watched in it meanwhile.)
+                tools.page.consoleLines = []
+                tools.docToken = "left"
+                tools.navigating(tools.page.url.toString())
+                tools.sync()
+            }
             tools.said(m)
         }
         function onRequestStarted(url, method, kind, main, blocked) { if (main) tools.navigating(url) }
@@ -184,12 +200,13 @@ FocusScope {
     }
     Component.onCompleted: { sync(); syncGuides() }
     // (Another document: what was being chosen in the last one is over.)
-    onGenerationChanged: { picking = false; hideBox(); if (measurer) measurer.moved() }
+    onGenerationChanged: { picking = false; hideBox(); if (measurer) { measurer.first = null; measurer.moved() } }
     Component.onDestruction: {
         hideBox()
         if (guides) { guides.destroy(); guides = null }
         if (measurer) { measurer.destroy(); measurer = null }
-        // Nothing of the tools stays in the page.
+        // Nothing of the tools stays in the page. (In one kept for Back their script does,
+        // which does nothing by itself.)
         if (page) page.runJavaScript("Object.prototype.hasOwnProperty.call(globalThis,'__kdt')&&__kdt.bye()", world)
     }
 
@@ -561,8 +578,8 @@ FocusScope {
             // that (2). Docked at the side there mostly is not: then the part that is
             // shown has its name and the others their icons alone (1), and where even
             // that does not fit, icons alone (0).
-            readonly property real taken: picker.implicitWidth + guidesButton.implicitWidth + deviceButton.implicitWidth + places.implicitWidth + leftPadding + rightPadding
-                                          + (parts.length + 4) * Kirigami.Units.smallSpacing + Kirigami.Units.largeSpacing
+            readonly property real taken: picker.implicitWidth + guidesButton.implicitWidth + measureButton.implicitWidth + deviceButton.implicitWidth + places.implicitWidth + leftPadding + rightPadding
+                                          + (parts.length + 5) * Kirigami.Units.smallSpacing + Kirigami.Units.largeSpacing
             readonly property real nameOfCurrent: namedParts.count > currentIndex && namedParts.itemAt(currentIndex)
                                                   ? namedParts.itemAt(currentIndex).implicitWidth : 0
             readonly property int names: width <= 0 || taken + named.implicitWidth <= width ? 2

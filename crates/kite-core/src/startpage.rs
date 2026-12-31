@@ -37,7 +37,9 @@ pub fn import(profile_root: &Path, target: &str, src: &Path) -> std::io::Result<
         return Ok(());
     }
     std::fs::create_dir_all(dir(profile_root, target))?;
-    std::fs::copy(src, dst).map(|_| ())
+    // (What is in it, not its rights: a copy of one that can't be written to couldn't be
+    // replaced later.)
+    crate::util::write_atomic(&dst, &std::fs::read(src)?)
 }
 
 /// Write a starter page as a target's copy, unless it has one already; its path.

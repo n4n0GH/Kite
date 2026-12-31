@@ -1030,7 +1030,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      }
  
      /// Whether or not this [`WebView`] can go backward in its navigation history.
-@@ -1141,6 +1195,10 @@
+@@ -657,6 +711,17 @@
+         event_id
+     }
+ 
++    /// (kweb) The modifier keys and the buttons of the mouse (as `MouseEvent.buttons`) that are
++    /// held as the next pointer event comes, before what that event itself changes. Events carry
++    /// what the keys and buttons before them said, which this puts right: some of those went
++    /// elsewhere.
++    pub fn set_held(&self, modifiers: keyboard_types::Modifiers, buttons: u16) {
++        self.servo().constellation_proxy().send(EmbedderToConstellationMessage::HeldNow {
++            modifiers: modifiers.bits(),
++            buttons,
++        });
++    }
++
+     /// Notify this [`WebView`] about a media session event (e.g. play, pause, next track).
+     pub fn notify_media_session_action_event(&self, event: MediaSessionActionType) {
+         self.servo()
+@@ -1141,6 +1206,10 @@
      #[cfg(feature = "gamepad")]
      gamepad_delegate: Option<Rc<dyn GamepadDelegate>>,
      geolocation_delegate: Option<Rc<dyn GeolocationDelegate>>,
@@ -1041,7 +1059,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
  }
  
  impl WebViewBuilder {
-@@ -1161,6 +1219,8 @@
+@@ -1161,6 +1230,8 @@
              #[cfg(feature = "gamepad")]
              gamepad_delegate: None,
              geolocation_delegate: None,
@@ -1050,7 +1068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
          }
      }
  
-@@ -1229,6 +1289,22 @@
+@@ -1229,6 +1300,22 @@
          self
      }
  

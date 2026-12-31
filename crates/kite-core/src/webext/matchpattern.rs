@@ -1,17 +1,14 @@
 //! WebExtension match patterns and globs.
 //! <https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/Match_patterns>
 //!
-//! Patterns are compiled to a regular expression that is valid both for the
-//! Rust `regex` crate and JavaScript `RegExp`, so the same source string can be
-//! shipped to the content-script shim.
+//! Patterns are compiled to a regular expression. (What a page is given to compare with,
+//! `kite_core::webext::scripts` writes itself.)
 
 use regex::Regex;
 
 #[derive(Debug, Clone)]
 pub struct MatchPattern {
     pub source: String,
-    /// Regex source usable from Rust and JS.
-    pub regex_src: String,
     regex: Regex,
 }
 
@@ -28,9 +25,8 @@ fn escape(s: &str) -> String {
 
 impl MatchPattern {
     pub fn parse(p: &str) -> Result<Self, String> {
-        let regex_src = Self::to_regex(p)?;
-        let regex = Regex::new(&regex_src).map_err(|e| e.to_string())?;
-        Ok(Self { source: p.to_owned(), regex_src, regex })
+        let regex = Regex::new(&Self::to_regex(p)?).map_err(|e| e.to_string())?;
+        Ok(Self { source: p.to_owned(), regex })
     }
 
     fn to_regex(p: &str) -> Result<String, String> {
@@ -91,12 +87,20 @@ impl MatchPattern {
         scheme_ok && host_ok
     }
 
-    /// Does the pattern cover a whole host (used for host permissions)?
-    pub fn matches_host(&self, url: &str) -> bool {
-        match url::Url::parse(url) {
-            Ok(u) => self.matches(&format!("{}://{}/", u.scheme(), u.host_str().unwrap_or(""))) || self.matches(url),
-            Err(_) => false,
+    /// Does this host permission take in a cookie? One for a domain (".example.org") is every
+    /// host's under it, and so also the permission's for one of them; its path doesn't count.
+    pub fn takes_cookie(&self, domain: &str, secure: bool) -> bool {
+        if self.source == "<all_urls>" {
+            return true;
         }
+        let Some((scheme, rest)) = self.source.split_once("://") else { return false };
+        if !(scheme == "*" || scheme == "https" || (scheme == "http" && !secure)) {
+            return false;
+        }
+        let host = rest.split('/').next().unwrap_or("").to_ascii_lowercase();
+        let (whole, name) = (domain.starts_with('.'), domain.trim_start_matches('.').to_ascii_lowercase());
+        let under = |a: &str, b: &str| a == b || a.strip_suffix(b).is_some_and(|rest| rest.ends_with('.'));
+        host == "*" || host == name || host.strip_prefix("*.").is_some_and(|h| under(&name, h)) || (whole && under(host.trim_start_matches("*."), &name))
     }
 }
 
@@ -124,8 +128,9 @@ impl MatchSet {
     pub fn matches(&self, url: &str) -> bool {
         self.0.iter().any(|p| p.matches(url))
     }
-    pub fn regex_sources(&self) -> Vec<String> {
-        self.0.iter().map(|p| p.regex_src.clone()).collect()
+    /// Do these host permissions take in all that the pattern does? (No for one that is none.)
+    pub fn covers(&self, pattern: &str) -> bool {
+        MatchPattern::parse(pattern).is_ok_and(|p| self.0.iter().any(|h| h.covers(&p)))
     }
 }
 
@@ -150,6 +155,18 @@ mod tests {
         assert!(!c("https://a.b/*", "https://*/*"));
         assert!(!c("*://*/*", "<all_urls>"));
         assert!(!c("*://*/*", "file:///*"));
+    }
+
+    #[test]
+    fn cookies_of_hosts() {
+        let c = |h: &str, domain: &str, secure: bool| MatchPattern::parse(h).unwrap().takes_cookie(domain, secure);
+        assert!(c("<all_urls>", "a.b", true) && c("*://*/*", ".a.b", false));
+        assert!(c("https://shop.example/*", "shop.example", true) && c("https://shop.example/x", ".shop.example", false));
+        assert!(c("https://www.shop.example/*", ".shop.example", true), "a cookie of all hosts under it");
+        assert!(!c("https://www.shop.example/*", "shop.example", true), "of that host alone");
+        assert!(c("*://*.shop.example/*", "www.shop.example", true) && !c("*://*.shop.example/*", "myshop.example", true));
+        assert!(!c("http://shop.example/*", "shop.example", true) && c("http://shop.example/*", "shop.example", false));
+        assert!(!c("https://shop.example/*", "bank.example", false));
     }
 
     use super::*;

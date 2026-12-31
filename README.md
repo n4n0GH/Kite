@@ -45,7 +45,8 @@ changes that (without `--user` for a system-wide install).
 
 Inside Flatpak's sandbox, a few things are off unless you allow them with Flatseal or `flatpak override`:
 native messaging hosts (KeePassXC's, say), importing from other browsers' profiles, Web MIDI
-(`--device=all`), and placing the picture-in-picture window on Wayland (`--talk-name=org.kde.KWin`).
+(`--device=all`), and what KWin has to be asked for (`--talk-name=org.kde.KWin`): placing the
+picture-in-picture window on Wayland, and keeping private windows out of screen recordings.
 
 The sandbox can't load the application styles installed on your system, only its own: Breeze and Hello
 (built in). With any other style, the Flatpak draws with Breeze. It may read your Kvantum theme, for
@@ -105,8 +106,9 @@ in December 2026 it goes up to 6.10.
   split view, to open beside what is open or switch to (Sessions menu, or the command palette).
   A tab's menu sends it, or the tabs selected, to a saved session or a new one, and a group's
   menu the whole group: they close here and open again with that session.
-* **Plugins:** optional features built into Kite, off until you want them (Settings → Plugins, or
-  the command palette). So far: mouse gestures, with the button to choose and strokes of your own to record; and Vim keys,
+* **Plugins:** optional features built into Kite, to switch on and off (Settings → Plugins &
+  Extensions, or the command palette). On from the start: Reader View, Picture-in-Picture, Site Code and
+  Plasma Integration. Off until you want them: mouse gestures, with the button to choose and strokes of your own to record; and Vim keys,
   to scroll, follow links by typing their labels, open addresses and handle tabs from the keyboard;
   and Video Download, a button in the address bar on YouTube videos and on posts on X (Twitter) that saves the videos with
   [yt-dlp](https://github.com/yt-dlp/yt-dlp) (when it's installed), in the quality you choose, as
@@ -315,8 +317,8 @@ outside the sandbox can be run. The Hello application style is built in, pinned 
 
 Publishing a release on GitHub runs `.github/workflows/flatpak.yml`: it builds the Flatpak, attaches
 `kite.flatpak` to the release, and publishes the repository that installed copies update from to
-GitHub Pages, with `flatpak/make-site.sh`. The repository is signed when the secret
-`FLATPAK_GPG_PRIVATE_KEY` holds a GPG private key.
+GitHub Pages, with `flatpak/make-site.sh`. The repository is signed with the GPG
+private key in the secret `FLATPAK_GPG_PRIVATE_KEY`; without it the release's Flatpak isn't published.
 
 It also runs `.github/workflows/appimage.yml`, which builds the AppImage with the script above in an
 openSUSE Tumbleweed container and attaches it to the release with its `.zsync` file. ffmpeg there is
@@ -348,6 +350,8 @@ crates/kite-core   pure Rust, unit-tested, no Qt
            manifest (MV2+MV3), i18n, match patterns, storage, dnr,
            runtime (the WebExtension API backend), scripts + js/ (browser.* API)
 crates/kite-bus    the way to the D-Bus buses, also through the bus proxies of older Flatpaks
+crates/kweb        Kite's own engine, on Servo, with its patches (docs/kweb.md)
+crates/kweb-*      its parts: sound and video, calls, camera, printing, spelling, the sandbox …
 crates/kite        the application
   src/  cxx-qt QML singletons `Browser` and `Extensions`, C ABI for the glue
   cpp/  thin C++: QtWebEngine init, moz-extension:/kite: scheme handlers,
@@ -505,7 +509,8 @@ against.
   another window is loaded again there. The `cookies` API sees the cookies of pages QtWebEngine
   shows, in containers too, but not those of private windows. `browsingData` keeps to one container
   or certain sites (`cookieStoreId`, `hostnames`) for cookies, and to one container for site
-  storage; asked to do that with anything else, it refuses.
+  storage, and to a time range (`since`) for history and downloads; asked to do that with anything
+  else, or to clear passwords or service workers by themselves, it refuses.
 * Extensions can't set a proxy (`proxy`), for a container or at all. Kite refuses an extension that
   asks for that permission and says why; one that requires it can be installed, with a note that its
   proxy does nothing. A proxy for all of Kite is in Settings → Privacy.

@@ -9,7 +9,7 @@ QQC2.Menu {
     title: "Profiles"
     icon.name: "user-identity"
     property var profiles: []
-    readonly property string current: Browser.currentProfile()
+    readonly property string current: Browser.profileName()
     // (Part of the pictures' addresses: one changed since the menu was last open is asked for anew.)
     property int shown: 0
     onAboutToShow: { shown++; profiles = JSON.parse(Browser.profiles()) }

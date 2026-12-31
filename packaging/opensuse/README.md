@@ -31,8 +31,8 @@ names are Tumbleweed's of that day, taken from the `.pc` and QML files on this m
    `osc meta pkg -e home:<user> kite`; add the openSUSE_Tumbleweed repository to the
    project (x86_64).
 3. Into the package's checkout: `kite.spec`, `kite.changes`, `_constraints`, and the
-   sources: `make-sources.sh <version> <checkout>` for Source1; Source0, Source2 and Source3
-   are downloaded by `osc` from their addresses in the spec (`osc service runall
+   sources: `make-sources.sh <version> <checkout>` for Source1; Source0, Source2, Source3,
+   Source5 and Source6 are downloaded by `osc` from their addresses in the spec (`osc service runall
    download_files`, or fetched by hand), and their checksums are what OBS keeps.
 4. `osc build openSUSE_Tumbleweed x86_64` builds it locally first (in a chroot, as OBS
    does); then `osc addremove` and `osc commit`.

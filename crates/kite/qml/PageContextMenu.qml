@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtWebEngine
-import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "contextmenu.js" as ContextMenu
 import "plaintext.js" as PlainText
@@ -111,7 +110,12 @@ QQC2.Menu {
     QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Save Page As…"; icon.name: "document-save-as"; onTriggered: menu.tab.window.savePage(true) }
 
     // Links
-    QQC2.MenuItem { id: openLinkInTab; visible: menu.linkOpenable; height: visible ? implicitHeight : 0; text: "Open " + menu.linkNoun + " in New Tab"; icon.name: "tab-new"; onTriggered: menu.tab.window.openTab(menu.linkUrl, {background: !menu.tab.app.setting("tabs.switchToNewTabFromLink"), index: menu.tab.window.linkTabIndex(menu.tab), openerTabId: menu.tab.tabId, fromLink: true, container: menu.tab.container}) }
+    // (In a tab of its own beside this one, as a link clicked with the middle button is.)
+    function openBeside(url, container) {
+        const win = menu.tab.window
+        win.openTab(url, {background: !menu.tab.app.setting("tabs.switchToNewTabFromLink"), index: win.linkTabIndex(menu.tab), openerTabId: menu.tab.tabId, fromLink: true, container: container})
+    }
+    QQC2.MenuItem { id: openLinkInTab; visible: menu.linkOpenable; height: visible ? implicitHeight : 0; text: "Open " + menu.linkNoun + " in New Tab"; icon.name: "tab-new"; onTriggered: menu.openBeside(menu.linkUrl, menu.tab.container) }
     // Split view: in the other pane (starting split view), shown there while
     // this pane stays the active one.
     QQC2.MenuItem { visible: menu.linkOpenable; height: visible ? implicitHeight : 0; text: "Open " + menu.linkNoun + " in New Split Tab"; icon.name: "view-split-left-right"; onTriggered: menu.tab.window.openTab(menu.linkUrl, {background: true, showInPane: true, pane: 1 - menu.tab.pane, openerTabId: menu.tab.tabId, container: menu.tab.container}) }
@@ -121,7 +125,7 @@ QQC2.Menu {
         app: menu.linkOpenable && !menu.tab.window.privateMode ? menu.tab.app : null
         parentMenu: menu
         after: openLinkInTab
-        onChosen: c => menu.tab.window.openTab(menu.linkUrl, {background: true, index: menu.tab.window.linkTabIndex(menu.tab), container: c})
+        onChosen: c => menu.openBeside(menu.linkUrl, c)
     }
     QQC2.MenuItem { visible: menu.linkOpenable; height: visible ? implicitHeight : 0; text: "Open " + menu.linkNoun + " in New Window"; icon.name: "window-new"; onTriggered: menu.tab.app.newWindow({urls: [menu.linkUrl], privateMode: menu.tab.window.privateMode}) }
     QQC2.MenuItem { visible: menu.linkOpenable; height: visible ? implicitHeight : 0; text: "Open " + menu.linkNoun + " in Private Window"; icon.name: "view-private"; enabled: menu.tab.app.parentalSession.allows.privateWindows; onTriggered: menu.tab.app.newWindow({urls: [menu.linkUrl], privateMode: true}) }
@@ -137,7 +141,7 @@ QQC2.Menu {
         // (kweb knows which it is, in whatever frame.)
         onTriggered: { if (menu.tab.shownByKweb) { menu.act(menu.tab.view.pictureInPictureAction); return }; const z = menu.tab.view.zoomFactor || 1; menu.tab.app.startPip(menu.tab, menu.req.position.x / z, menu.req.position.y / z) }
     }
-    QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeImage && !menu.linkIsImage && menu.imageOpenable; height: visible ? implicitHeight : 0; text: "Open Image in New Tab"; icon.name: "tab-new"; onTriggered: menu.tab.window.openTab(menu.mediaUrl, {background: true, index: menu.tab.window.linkTabIndex(menu.tab), container: menu.tab.container}) }
+    QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeImage && !menu.linkIsImage && menu.imageOpenable; height: visible ? implicitHeight : 0; text: "Open Image in New Tab"; icon.name: "tab-new"; onTriggered: menu.openBeside(menu.mediaUrl, menu.tab.container) }
     QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeImage && !menu.linkIsImage && menu.imageOpenable; height: visible ? implicitHeight : 0; text: "Open Image in New Split Tab"; icon.name: "view-split-left-right"; onTriggered: menu.tab.window.openTab(menu.mediaUrl, {background: true, showInPane: true, pane: 1 - menu.tab.pane, container: menu.tab.container}) }
     QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeImage; height: visible ? implicitHeight : 0; text: "Copy Image"; icon.name: "edit-copy"; onTriggered: menu.act(WebEngineView.CopyImageToClipboard) }
     QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeImage && !menu.linkIsImage; height: visible ? implicitHeight : 0; text: "Copy Image Address"; icon.name: "edit-copy"; onTriggered: menu.act(WebEngineView.CopyImageUrlToClipboard) }

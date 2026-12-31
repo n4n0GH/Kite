@@ -47,7 +47,6 @@ pub fn note_private_window() {
 
 /// Whether addresses in what is logged now are scrambled.
 fn scrambling() -> bool {
-    #[cfg(feature = "kweb")]
     if kweb::private_view_opened() {
         return true;
     }
@@ -172,14 +171,12 @@ pub fn start(profile: &str, private: bool) {
         add_system_view(&dir);
     }
     let _ = DIR.set(dir);
-    #[cfg(feature = "kweb")]
     kweb::page_process::on_report(add_page_report);
     install_panic_hook();
     install_signal_handlers();
 }
 
 /// The beginning of a process for a site's pages, which has no profile to write to.
-#[cfg(feature = "kweb")]
 pub fn start_in_page_process(report: std::os::fd::RawFd) {
     REPORT_FD.store(report, Relaxed);
     install_panic_hook();
@@ -187,7 +184,6 @@ pub fn start_in_page_process(report: std::os::fd::RawFd) {
 }
 
 /// What such a process wrote of a crash.
-#[cfg(feature = "kweb")]
 fn add_page_report(text: String) {
     let Some(dir) = DIR.get() else { return };
     let text = if scrambling() { crashlog::scramble_urls(&text) } else { text };
@@ -292,7 +288,6 @@ fn install_panic_hook() {
         // A thread of kweb that runs pages: their tabs say that they crashed, and can be
         // reloaded. (Unheard of, such a tab stood still without a word: Reddit's, on a
         // video upload, 2026-12-10.)
-        #[cfg(feature = "kweb")]
         kweb::report_panic(&format!("{message} ({})", info.location().map(|l| l.to_string()).unwrap_or_default()));
         previous(info);
     }));

@@ -82,6 +82,8 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The file QtWebEngine's sealed cookies are kept in, in its profile folder.
 pub const COOKIES_FILE: &str = "Cookies.sealed";
+/// A store the key didn't open, put aside.
+pub const COOKIES_FILE_OLD: &str = "Cookies.sealed.old";
 /// QtWebEngine's own cookie database, plain.
 const CHROMIUM_COOKIES: [&str; 2] = ["Cookies", "Cookies-journal"];
 
@@ -147,16 +149,18 @@ pub struct CookieStore {
     dirty: bool,
 }
 
-/// Deletes the cookies of these very domains from QtWebEngine's own database in its profile
-/// folder `dir`, if there is one. Not while QtWebEngine has that profile open.
-pub fn forget_in_chromium(dir: &Path, domains: &[String]) -> anyhow::Result<()> {
+/// Deletes the cookies of these very domains (`under`: and of the names under them) from
+/// QtWebEngine's own database in its profile folder `dir`, if there is one. Not while
+/// QtWebEngine has that profile open.
+pub fn forget_in_chromium(dir: &Path, domains: &[String], under: bool) -> anyhow::Result<()> {
     let path = dir.join(CHROMIUM_COOKIES[0]);
     if !path.exists() {
         return Ok(());
     }
     let db = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     for d in domains {
-        db.execute("DELETE FROM cookies WHERE host_key = ?1 OR host_key = ?2", [d, &format!(".{d}")])?;
+        let what = if under { "substr(host_key, -length(?2)) = ?2" } else { "host_key = ?2" };
+        db.execute(&format!("DELETE FROM cookies WHERE host_key = ?1 OR {what}"), [d, &format!(".{d}")])?;
     }
     Ok(())
 }
@@ -245,6 +249,30 @@ impl CookieStore {
         Ok(store)
     }
 
+    /// The same, but a store the key doesn't open (KDE Wallet has another one by now, or
+    /// the file is damaged) is put aside for an empty one: true then. Left where it is, it
+    /// would keep any new cookies from being kept, at every start.
+    pub fn load_or_put_aside(dir: &Path, key: &[u8; 32]) -> anyhow::Result<(Self, bool)> {
+        let error = match Self::load(dir, key) {
+            Ok(store) => return Ok((store, false)),
+            Err(e) => e,
+        };
+        // (One that can't be read at all may be there again the next time.)
+        if error.is::<std::io::Error>() {
+            return Err(error);
+        }
+        log::warn!("cookies: the sealed store in {dir:?} doesn't open ({error}): put aside");
+        std::fs::rename(dir.join(COOKIES_FILE), dir.join(COOKIES_FILE_OLD))?;
+        Ok((Self::load(dir, key)?, true))
+    }
+
+    /// Deletes a store and one put aside, without opening them.
+    pub fn remove_files(dir: &Path) {
+        for name in [COOKIES_FILE, COOKIES_FILE_OLD] {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+
     pub fn exists(dir: &Path) -> bool {
         dir.join(COOKIES_FILE).exists()
     }
@@ -258,8 +286,8 @@ impl CookieStore {
     }
 
     /// Takes in QtWebEngine's own plain cookie database of `dir`, if there is one, and
-    /// deletes it: what is in the sealed store already is kept where the database has
-    /// nothing newer. How many were taken in.
+    /// deletes it. Of a cookie in both, the database's counts: it was set since, while
+    /// QtWebEngine kept them itself. How many were taken in.
     pub fn take_in_chromium(&mut self, dir: &Path) -> anyhow::Result<usize> {
         let cookies = in_chromium(dir)?;
         let n = cookies.len();
@@ -292,11 +320,7 @@ impl CookieStore {
         if c.path.is_empty() {
             c.path = "/".into();
         }
-        if removed {
-            if self.cookies.remove(&c.id()).is_some() {
-                self.dirty = true;
-            }
-        } else if session || c.expires <= now() {
+        if removed || session || c.expires <= now() {
             if self.cookies.remove(&c.id()).is_some() {
                 self.dirty = true;
             }
@@ -340,15 +364,21 @@ impl CookieStore {
     }
 
     pub fn save(&mut self, key: &[u8; 32]) -> anyhow::Result<()> {
+        self.to_write(key)?.write().inspect_err(|_| self.not_written())
+    }
+
+    /// What `save` writes, sealed: to be written where that holds nothing up. The store
+    /// counts as saved, unless it is told `not_written`.
+    pub fn to_write(&mut self, key: &[u8; 32]) -> anyhow::Result<ToWrite> {
         let t = now();
         let list: Vec<&Cookie> = self.cookies.values().filter(|c| c.expires > t).collect();
         let plain = Zeroizing::new(serde_json::to_vec(&list)?);
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        write_private(&self.path, &seal(key, COOKIES_FILE, &plain))?;
         self.dirty = false;
-        Ok(())
+        Ok(ToWrite { path: self.path.clone(), bytes: seal(key, COOKIES_FILE, &plain) })
+    }
+
+    pub fn not_written(&mut self) {
+        self.dirty = true;
     }
 
     /// The sealed file goes (sealing turned off: QtWebEngine keeps them itself again).
@@ -357,9 +387,57 @@ impl CookieStore {
     }
 }
 
+/// A store as it goes to disk.
+pub struct ToWrite {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl ToWrite {
+    pub fn write(&self) -> anyhow::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(write_private(&self.path, &self.bytes)?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_another_key_sealed_is_put_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, aside) = CookieStore::load_or_put_aside(dir.path(), &[1u8; 32]).unwrap();
+        assert!(!aside, "none there yet");
+        s.event(&cookie_json("a", "a.example", now() + 1000, false), false);
+        s.save(&[1u8; 32]).unwrap();
+        assert!(!CookieStore::load_or_put_aside(dir.path(), &[1u8; 32]).unwrap().1);
+        // The wallet has another key: it starts empty, and keeps what comes.
+        let (mut s, aside) = CookieStore::load_or_put_aside(dir.path(), &[2u8; 32]).unwrap();
+        assert!(aside && s.is_empty() && dir.path().join(COOKIES_FILE_OLD).exists());
+        s.event(&cookie_json("b", "b.example", now() + 1000, false), false);
+        s.save(&[2u8; 32]).unwrap();
+        let (s, aside) = CookieStore::load_or_put_aside(dir.path(), &[2u8; 32]).unwrap();
+        assert_eq!((s.len(), aside), (1, false));
+        CookieStore::remove_files(dir.path());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_store_that_couldnt_be_written_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("file");
+        std::fs::write(&blocked, "").unwrap();
+        let mut s = CookieStore::load(dir.path(), &[1u8; 32]).unwrap();
+        s.event(&cookie_json("a", "a.example", now() + 1000, false), false);
+        // (A folder whose name a file has.)
+        s.path = blocked.join("x").join(COOKIES_FILE);
+        assert!(s.save(&[1u8; 32]).is_err() && s.dirty());
+        s.path = dir.path().join(COOKIES_FILE);
+        assert!(s.save(&[1u8; 32]).is_ok() && !s.dirty());
+    }
 
     #[test]
     fn sealed_files_open_with_their_key_and_name_only() {
@@ -418,13 +496,13 @@ mod tests {
         assert!(s.dirty());
 
         // (No database: nothing to do.)
-        forget_in_chromium(dir.path(), &["a.example".into()]).unwrap();
+        forget_in_chromium(dir.path(), &["a.example".into()], false).unwrap();
         let db = rusqlite::Connection::open(dir.path().join(CHROMIUM_COOKIES[0])).unwrap();
         db.execute("CREATE TABLE cookies(host_key TEXT)", []).unwrap();
         for d in hosts {
             db.execute("INSERT INTO cookies VALUES (?1)", [d]).unwrap();
         }
-        forget_in_chromium(dir.path(), &["a.example".into()]).unwrap();
+        forget_in_chromium(dir.path(), &["a.example".into()], false).unwrap();
         let left: i64 = db.query_row("SELECT count(*) FROM cookies WHERE host_key IN ('b.example', 'www.a.example')", [], |r| r.get(0)).unwrap();
         let all: i64 = db.query_row("SELECT count(*) FROM cookies", [], |r| r.get(0)).unwrap();
         assert_eq!((left, all), (2, 2));

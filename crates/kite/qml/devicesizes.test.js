@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const src = fs.readFileSync(__dirname + '/devicesizes.js', 'utf8').replace('.pragma library', '');
-const D = new Function(src + '\nreturn {DEVICES, RATIOS, AGENTS, parse, format, deviceOf, nameOf, turned, fit, dragged, userAgent, agentOf};')();
+const D = new Function(src + '\nreturn {DEVICES, RATIOS, AGENTS, parse, format, deviceOf, turned, fit, dragged, userAgent, agentOf};')();
 
 test('a size from its setting and back, kept within bounds', () => {
   assert.deepStrictEqual(D.parse('393 852 3'), {w: 393, h: 852, dpr: 3, ua: '', touch: false});
@@ -18,10 +18,6 @@ test('a size from its setting and back, kept within bounds', () => {
 });
 
 test('the device a size is, upright or turned', () => {
-  assert.strictEqual(D.nameOf({w: 393, h: 852, dpr: 3}), 'iPhone 15');
-  assert.strictEqual(D.nameOf({w: 852, h: 393, dpr: 3}), 'iPhone 15, turned');
-  assert.strictEqual(D.nameOf({w: 393, h: 852, dpr: 2}), 'Responsive');
-  assert.strictEqual(D.nameOf({w: 500, h: 500, dpr: 1}), 'Responsive');
   assert.deepStrictEqual(D.turned({w: 375, h: 667, dpr: 2, ua: 'iphone', touch: true}), {w: 667, h: 375, dpr: 2, ua: 'iphone', touch: true});
   // (Every device is found as itself, and none twice.)
   D.DEVICES.forEach((d, i) => assert.strictEqual(D.deviceOf(d), i, d.name));

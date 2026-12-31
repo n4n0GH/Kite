@@ -253,9 +253,15 @@ impl Checker {
         checked && !self.is_own(word)
     }
 
-    /// Whether the user has added a word, however it is capitalized here, and of whatever.
+    /// Whether the user has added a word: as it is, in small letters, or, if this is all in
+    /// capitals, in whatever letters; and of whatever. (A name that was added with its capital
+    /// is still wrong without.)
     fn is_own(&self, word: &str) -> bool {
-        let has = |word: &str| self.own.contains(word) || self.own.contains(&word.to_lowercase());
+        let has = |word: &str| {
+            self.own.contains(word)
+                || self.own.contains(&word.to_lowercase())
+                || !word.contains(char::is_lowercase) && self.own.iter().any(|own| own.to_uppercase() == word)
+        };
         has(word) || word.strip_suffix("'s").is_some_and(has)
     }
 
@@ -328,8 +334,9 @@ mod tests {
 
     #[test]
     fn the_users_own_words() {
-        let checker = checker(&["kweb", "Плазма"]);
+        let checker = checker(&["kweb", "Плазма", "Kubernetes"]);
         assert_eq!(wrong(&checker, "kweb Kweb KWEB kweb's kwebs Плазма"), ["kwebs"]);
+        assert_eq!(wrong(&checker, "Kubernetes KUBERNETES Kubernetes's kubernetes ПЛАЗМА плазма"), ["kubernetes", "плазма"]);
     }
 
     /// The whole way: read when first asked, and told when read, when changed and when off.

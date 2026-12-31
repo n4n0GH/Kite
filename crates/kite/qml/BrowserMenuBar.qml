@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Window
 import QtWebEngine
-import org.kde.kirigami as Kirigami
 import org.kde.kite
 
 // Classic menu bar (File, Edit, View, History, Bookmarks, Tools, Help), shown
@@ -41,7 +40,7 @@ QQC2.MenuBar {
 
     BarMenu {
         title: "&File"
-        QQC2.MenuItem { text: "New &Tab"; icon.name: "tab-new"; onTriggered: menuBar.win.openTab(menuBar.app.newTabUrl(), {background: false}).focusLocationBar() }
+        QQC2.MenuItem { text: "New &Tab"; icon.name: "tab-new"; onTriggered: menuBar.win.newTab() }
         QQC2.MenuItem { text: "New &Window"; icon.name: "window-new"; onTriggered: menuBar.app.newWindow() }
         QQC2.MenuItem { text: "New &Private Window"; icon.name: "view-private"; enabled: menuBar.app.parentalSession.allows.privateWindows; onTriggered: menuBar.app.newWindow({privateMode: true}) }
         QQC2.MenuSeparator {}
@@ -79,8 +78,8 @@ QQC2.MenuBar {
         }
         QQC2.Menu {
             title: "&Sidebar"
-            QQC2.MenuItem { text: "&Bookmarks"; checkable: true; checked: menuBar.win.sidebar === "bookmarks"; onTriggered: menuBar.win.showSidebar("bookmarks") }
-            QQC2.MenuItem { text: "&History"; checkable: true; checked: menuBar.win.sidebar === "history"; onTriggered: menuBar.win.showSidebar("history") }
+            QQC2.MenuItem { text: "&Bookmarks"; checkable: true; checked: menuBar.win.sidebar === "bookmarks"; onTriggered: menuBar.win.toggleSidebar("bookmarks") }
+            QQC2.MenuItem { text: "&History"; checkable: true; checked: menuBar.win.sidebar === "history"; onTriggered: menuBar.win.toggleSidebar("history") }
         }
         QQC2.MenuSeparator {}
         QQC2.MenuItem { text: "Zoom &In"; icon.name: "zoom-in"; onTriggered: menuBar.tab.zoomStep(1) }

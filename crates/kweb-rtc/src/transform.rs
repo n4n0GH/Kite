@@ -113,10 +113,6 @@ impl Transform {
         true
     }
 
-    pub fn is_claimed(&self) -> bool {
-        lock(&self.0).claimed
-    }
-
     /// The worker is ready. `wake` has it come and take what there is; also when it is over.
     pub fn begin(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         let mut inner = lock(&self.0);

@@ -1,6 +1,6 @@
 .pragma library
-// Laying out minified scripts and style sheets for the Sources of kweb's developer tools
-// (KwebDevSources.qml): a statement or declaration a line, blocks indented by two
+// Laying out minified scripts, style sheets, markup and JSON for kweb's developer tools
+// (KwebDevSources.qml, KwebDevNetwork.qml, KwebDevStorage.qml): a statement or declaration a line, blocks indented by two
 // spaces. Strings, template literals, comments and regular expressions are copied as
 // they are (they are recognised, so a brace inside one is not taken for a block).
 // Tested with node: sourcepretty.test.js. (Qt's JavaScript has no String.trimEnd.)
@@ -13,33 +13,59 @@ function looksMinified(text) {
     return longest > 300 && text.length / lines.length > 120
 }
 
+// Where a string that begins at `i` ends (the place after it).
+function stringEnd(src, i) {
+    let j = i + 1
+    while (j < src.length && src[j] !== src[i] && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1
+    return j + 1
+}
+// Where a template literal that begins at `i` ends, with the code in its ${…}, which can
+// hold others.
+function templateEnd(src, i) {
+    let j = i + 1
+    while (j < src.length) {
+        if (src[j] === "\\") j += 2
+        else if (src[j] === "`") return j + 1
+        else if (src[j] === "$" && src[j + 1] === "{") {
+            let nest = 1
+            j += 2
+            while (j < src.length && nest > 0) {
+                const c = src[j]
+                if (c === '"' || c === "'") { j = stringEnd(src, j); continue }
+                if (c === "`") { j = templateEnd(src, j); continue }
+                if (c === "{") nest++
+                else if (c === "}") nest--
+                j++
+            }
+        } else j++
+    }
+    return src.length
+}
+
 // A script laid out.
 function script(src) {
     let out = "", depth = 0, parens = 0, i = 0, line = "", lastSig = ""
     const n = src.length
     const ind = () => "  ".repeat(Math.max(0, depth))
     const flush = () => { const t = line.trim(); if (t !== "") out += ind() + t + "\n"; line = "" }
+    // The brackets open around each block (those inside a block are counted anew: a callback's
+    // statements are statements). And of each round one, whether what follows it is a
+    // statement ("if (…)"), which can begin with a regular expression.
+    const around = [], conditions = []
+    let condition = false
     // Where a / starts a regular expression rather than a division.
-    const regexMayStart = () => lastSig === "" || "(,=:[!&|?{};+-*%<>~^".includes(lastSig) || /(^|[^\w$])(return|typeof|case|do|else|in|of|new|delete|void|throw|instanceof|yield|await)$/.test(line.replace(/\s+$/, ""))
+    const regexMayStart = () => lastSig === "" || (lastSig === ")" && condition) || "(,=:[!&|?{};+-*%<>~^".includes(lastSig) || /(^|[^\w$])(return|typeof|case|do|else|in|of|new|delete|void|throw|instanceof|yield|await)$/.test(line.replace(/\s+$/, ""))
     while (i < n) {
         const c = src[i]
         // strings
         if (c === '"' || c === "'") {
-            let j = i + 1
-            while (j < n && src[j] !== c && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1
-            line += src.substring(i, j + 1); i = j + 1; lastSig = c; continue
+            const j = stringEnd(src, i)
+            line += src.substring(i, j); i = j; lastSig = c; continue
         }
         // template literals (with ${…} inside, nested to any depth)
         if (c === "`") {
-            let j = i + 1, nest = 0
-            while (j < n) {
-                if (src[j] === "\\") { j += 2; continue }
-                if (nest === 0 && src[j] === "`") break
-                if (src[j] === "$" && src[j + 1] === "{") { nest++; j += 2; continue }
-                if (nest > 0 && src[j] === "}") nest--
-                j++
-            }
-            line += src.substring(i, j + 1); i = j + 1; lastSig = "`"; continue
+            const j = templateEnd(src, i)
+            line += src.substring(i, j); i = j; lastSig = "`"; continue
         }
         // comments
         if (c === "/" && src[i + 1] === "/") {
@@ -75,11 +101,15 @@ function script(src) {
         }
         if (c === "(" || c === "[") parens++
         if ((c === ")" || c === "]") && parens > 0) parens--
+        if (c === "(") conditions.push(/(^|[^\w$.])(if|while|for|with)\s*$/.test(line))
+        if (c === ")") condition = conditions.pop() === true
         if (c === "{") {
+            around.push(parens); parens = 0
             line += "{"; flush(); depth++; i++; lastSig = "{"; continue
         }
         if (c === "}") {
             flush(); depth--
+            parens = around.pop() || 0
             // (`}` followed by what belongs to its line: `else`, `)`, `,`, `;`…)
             let j = i + 1
             while (j < n && (src[j] === " " || src[j] === "\t")) j++
@@ -106,12 +136,25 @@ function sheet(src) {
     const ind = () => "  ".repeat(Math.max(0, depth))
     const flush = () => { const t = line.trim(); if (t !== "") out += ind() + t + "\n"; line = "" }
     let parens = 0
+    // Whether what goes on from `k` is a declaration's value, not a nested rule's selector
+    // ("a:hover{"): which of ; } { comes first.
+    const isValue = k => {
+        let nest = 0
+        for (; k < n; k++) {
+            const d = src[k]
+            if (d === '"' || d === "'") k = stringEnd(src, k) - 1
+            else if (d === "(") nest++
+            else if (d === ")") nest--
+            else if (nest <= 0 && (d === ";" || d === "}")) return true
+            else if (nest <= 0 && d === "{") return false
+        }
+        return true
+    }
     while (i < n) {
         const c = src[i]
         if (c === '"' || c === "'") {
-            let j = i + 1
-            while (j < n && src[j] !== c && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1
-            line += src.substring(i, j + 1); i = j + 1; continue
+            const j = stringEnd(src, i)
+            line += src.substring(i, j); i = j; continue
         }
         if (c === "/" && src[i + 1] === "*") {
             let j = src.indexOf("*/", i + 2); j = j < 0 ? n : j + 2
@@ -123,13 +166,55 @@ function sheet(src) {
         if (c === "{") { line = line.replace(/\s+$/, "") + " {"; flush(); depth++; i++; continue }
         if (c === "}") { flush(); depth--; line = "}"; flush(); i++; continue }
         if (c === ";" && parens === 0) { line += ";"; flush(); i++; continue }
-        if (c === ":" && depth > 0 && parens === 0 && !line.includes(":")) { line += ": "; i++; while (i < n && src[i] === " ") i++; continue }
+        if (c === ":" && depth > 0 && parens === 0 && !line.includes(":") && isValue(i + 1)) { line += ": "; i++; while (i < n && src[i] === " ") i++; continue }
         line += c
         i++
     }
     flush()
     return out.replace(/\n$/, "")
 }
+
+// JSON laid out, by its text: every number and string stays as it was written, and the keys
+// in their order. (Read and written again, a long number would be rounded, keys that are
+// numbers come first, and a key that is there twice be dropped.) With `compact` the other way
+// around: without the spaces between its parts.
+function json(src, compact) {
+    let out = "", depth = 0, i = 0
+    const n = src.length
+    const br = () => { if (!compact) out += "\n" + "  ".repeat(Math.max(0, depth)) }
+    while (i < n) {
+        const c = src[i]
+        if (c === '"') { const j = stringEnd(src, i); out += src.substring(i, j); i = j; continue }
+        if (/\s/.test(c)) {
+            // (Between two values, as in a file with one on each line.)
+            if (c === "\n" && depth === 0 && out !== "" && !out.endsWith("\n")) out += "\n"
+            i++; continue
+        }
+        if (c === "{" || c === "[") {
+            let j = i + 1
+            while (j < n && /\s/.test(src[j])) j++
+            if (src[j] === "}" || src[j] === "]") { out += c + src[j]; i = j + 1; continue }
+            out += c; depth++; br()
+        } else if (c === "}" || c === "]") { depth--; br(); out += c }
+        else if (c === ",") { out += c; br() }
+        else if (c === ":") out += compact ? ":" : ": "
+        else out += c
+        i++
+    }
+    return out.replace(/\n$/, "")
+}
+function jsonCompact(src) { return json(src, true) }
+
+// JSON read, with the numbers a script can't hold as they are written ("12345678901234567890",
+// "1.0") kept as text behind a mark: jsonNumber gives that text (null for all else), and
+// jsonWrite writes such a value.
+const NUMBER = "\u0000number:"
+function jsonRead(text) {
+    return JSON.parse(String(text).replace(/"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
+        t => t[0] === '"' || String(Number(t)) === t ? t : JSON.stringify(NUMBER + t)))
+}
+function jsonNumber(v) { return typeof v === "string" && v.startsWith(NUMBER) ? v.substring(NUMBER.length) : null }
+function jsonWrite(v) { return JSON.stringify(v, null, 2).replace(/"\\u0000number:([^"]*)"/g, "$1") }
 
 // Markup laid out (HTML, or XML with xml set): an element a line, its content indented.
 // An element with nothing in it but a little text stays on one line. What scripts and

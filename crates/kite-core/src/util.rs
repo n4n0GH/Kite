@@ -57,6 +57,55 @@ fn write_replacing(path: &std::path::Path, data: &[u8], mode: Option<u32>) -> st
     Ok(())
 }
 
+/// For fields left out of what is saved when they are 0.
+pub(crate) fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
+/// Files of the user's that couldn't be read and were kept under another name
+/// (`load_json`), for the notice at the start.
+static SET_ASIDE: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Those since the last call.
+pub fn take_set_aside() -> Vec<std::path::PathBuf> {
+    std::mem::take(&mut *SET_ASIDE.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Renames a file that can't be read to "<name>.damaged" (or "….damaged-2" and so on), so
+/// what is saved next doesn't replace the only copy. False if that didn't work.
+pub fn set_aside(path: &std::path::Path, why: &str) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let free = (1..1000).map(|n| path.with_file_name(if n == 1 { format!("{name}.damaged") } else { format!("{name}.damaged-{n}") })).find(|p| !p.exists());
+    let Some(kept) = free else { return false };
+    match std::fs::rename(path, &kept) {
+        Ok(()) => {
+            log::error!("{} can't be read ({why}): kept as {}", path.display(), kept.display());
+            SET_ASIDE.lock().unwrap_or_else(|e| e.into_inner()).push(kept);
+            true
+        }
+        Err(e) => {
+            log::error!("{} can't be read ({why}), nor kept under another name: {e}", path.display());
+            false
+        }
+    }
+}
+
+/// What a JSON file of the user's holds; None if there is none. One that is there and
+/// can't be read is set aside: taken for an empty one, the next thing saved would be the
+/// end of everything in it.
+pub fn load_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+    let why = match std::fs::read(path) {
+        Ok(data) => match serde_json::from_slice(&data) {
+            Ok(value) => return Some(value),
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => e.to_string(),
+    };
+    set_aside(path, &why);
+    None
+}
+
 /// Makes `dir` a folder only the user can enter (0700), creating it (with the folders
 /// above it, as usual) if needed. An error when it can't be made so, and is open to
 /// others: the caller decides whether to go on (warning) or refuse.
@@ -409,20 +458,15 @@ pub fn accept_language_header(languages: &[String]) -> String {
         .join(",")
 }
 
-/// A current Firefox's user agent, for the sites that only work for known browsers.
-pub const FIREFOX_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
-
-/// (kweb) A current Firefox's user agent on this kind of computer, for kweb, which runs
+/// A current Firefox's user agent on this kind of computer, for kweb, which runs
 /// Firefox's JavaScript engine and so is most like Firefox to a site's checks (Servo's own,
 /// "Servo/0.9.0 Firefox/153.0", named a browser no check knows and a Firefox that did not
 /// exist yet). The version is that of the Firefox released last by `today` (days since
 /// 1970): 162 since 19 December 2026, and one more every four weeks after, the cadence Firefox
-/// keeps; an old Kite names an older Firefox, never one that does not exist yet.
+/// keeps; an old Kite names an older Firefox, never one that does not exist yet. (Also for the sites
+/// that only work for known browsers, in either engine.)
 pub fn firefox_user_agent_for(today_days: i64) -> String {
-    // 2026-12-19, by when Firefox 162 was out (and what kweb's requests are like, see
-    // `headers_as_firefox_sends_them` in servo-net).
-    const ANCHOR_DAYS: i64 = 20_806;
-    let version = 162 + (today_days - ANCHOR_DAYS).max(0) / 28;
+    let version = firefox_version_for(today_days);
     let system = if cfg!(target_os = "windows") {
         "Windows NT 10.0; Win64; x64".to_owned()
     } else if cfg!(target_os = "macos") {
@@ -433,10 +477,27 @@ pub fn firefox_user_agent_for(today_days: i64) -> String {
     format!("Mozilla/5.0 ({system}; rv:{version}.0) Gecko/20100101 Firefox/{version}.0")
 }
 
+fn firefox_version_for(today_days: i64) -> i64 {
+    // 2026-12-19, by when Firefox 162 was out (and what kweb's requests are like, see
+    // `headers_as_firefox_sends_them` in servo-net).
+    const ANCHOR_DAYS: i64 = 20_806;
+    162 + (today_days - ANCHOR_DAYS).max(0) / 28
+}
+
+/// The Chrome of a day, as `devicesizes.js` reckons it too: 140 came on 2 September 2025.
+fn chrome_version_for(today_days: i64) -> i64 {
+    const ANCHOR_DAYS: i64 = 20_333;
+    140 + (today_days - ANCHOR_DAYS).max(0) / 28
+}
+
+/// Days since 1970.
+fn today() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| (d.as_secs() / 86_400) as i64).unwrap_or(0)
+}
+
 /// [`firefox_user_agent_for`] today.
 pub fn firefox_user_agent_now() -> String {
-    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| (d.as_secs() / 86_400) as i64).unwrap_or(0);
-    firefox_user_agent_for(days)
+    firefox_user_agent_for(today())
 }
 
 /// A site's user agent (Site Settings) meaning Kite's own, naming
@@ -448,21 +509,39 @@ pub const QTWEBENGINE_USER_AGENT: &str = "kite:qtwebengine";
 /// Firefox/…"), in place of the Firefox identity. QtWebEngine takes it for Kite's own.
 pub const SERVO_USER_AGENT: &str = "kite:servo";
 
-/// Common browsers' user agents, offered for a site (name, user agent).
+/// Common browsers' user agents, offered for a site (name, user agent). What a choice keeps
+/// is the text here: "{firefox}" and "{chrome}" stand for the version of the day it is used
+/// ([`current_user_agent`]).
 pub const USER_AGENT_PRESETS: &[(&str, &str)] = &[
-    ("Firefox on Linux", FIREFOX_USER_AGENT),
-    ("Firefox on Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"),
-    ("Firefox on macOS", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0"),
-    ("Chrome on Linux", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"),
-    ("Chrome on Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"),
-    ("Edge on Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0"),
+    ("Firefox on Linux", "Mozilla/5.0 (X11; Linux x86_64; rv:{firefox}.0) Gecko/20100101 Firefox/{firefox}.0"),
+    ("Firefox on Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{firefox}.0) Gecko/20100101 Firefox/{firefox}.0"),
+    ("Firefox on macOS", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:{firefox}.0) Gecko/20100101 Firefox/{firefox}.0"),
+    ("Chrome on Linux", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome}.0.0.0 Safari/537.36"),
+    ("Chrome on Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome}.0.0.0 Safari/537.36"),
+    (
+        "Edge on Windows",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome}.0.0.0 Safari/537.36 Edg/{chrome}.0.0.0",
+    ),
     ("Safari on macOS", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"),
-    ("Chrome on Android", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36"),
+    ("Chrome on Android", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome}.0.0.0 Mobile Safari/537.36"),
     (
         "Safari on iPhone",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
     ),
 ];
+
+/// A choice as it is kept today: until 1.1.17 the choices offered had the versions of the
+/// day they were written, Firefox 140 and Chrome 142, for good.
+pub fn kept_user_agent(chosen: &str) -> String {
+    let as_then = |preset: &str| preset.replace("{firefox}", "140").replace("{chrome}", "142");
+    USER_AGENT_PRESETS.iter().find(|(_, preset)| preset.contains('{') && as_then(preset) == chosen).map_or(chosen, |(_, preset)| preset).to_owned()
+}
+
+/// A chosen user agent as it is sent: with today's versions in one of the [`USER_AGENT_PRESETS`].
+pub fn current_user_agent(chosen: &str) -> String {
+    let days = today();
+    kept_user_agent(chosen.trim()).replace("{firefox}", &firefox_version_for(days).to_string()).replace("{chrome}", &chrome_version_for(days).to_string())
+}
 
 /// What a site's chosen user agent stands for in QtWebEngine, given its own: nothing
 /// (Kite's own) for kweb's Servo choice.
@@ -470,7 +549,7 @@ pub fn resolve_user_agent(chosen: &str, qtwebengine: &str) -> String {
     match chosen {
         QTWEBENGINE_USER_AGENT => qtwebengine.to_owned(),
         SERVO_USER_AGENT => String::new(),
-        _ => chosen.trim().to_owned(),
+        _ => current_user_agent(chosen),
     }
 }
 
@@ -481,7 +560,7 @@ pub fn resolve_kweb_user_agent(chosen: &str, servo: &str) -> String {
     match chosen.trim() {
         "" | QTWEBENGINE_USER_AGENT => firefox_user_agent_now(),
         SERVO_USER_AGENT => servo.to_owned(),
-        other => other.to_owned(),
+        other => current_user_agent(other),
     }
 }
 
@@ -605,6 +684,24 @@ mod firefox_user_agent_tests {
 
 #[cfg(test)]
 mod google_tests {
+    #[test]
+    fn a_chosen_browser_is_the_one_of_today() {
+        let old = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+        let kept = super::kept_user_agent(old);
+        assert_eq!(kept, super::USER_AGENT_PRESETS[0].1);
+        let now = super::current_user_agent(old);
+        assert_eq!(now, super::current_user_agent(&kept));
+        assert!(!now.contains('{') && !now.contains("/140.0"), "{now}");
+        // (One the user typed stays as it is, whatever its version.)
+        for own in ["Test/1.0", "Mozilla/5.0 (X11; Linux x86_64; rv:115.0) Gecko/20100101 Firefox/115.0", ""] {
+            assert_eq!((super::kept_user_agent(own).as_str(), super::current_user_agent(own).as_str()), (own, own));
+        }
+        assert_eq!((super::chrome_version_for(20_333), super::chrome_version_for(20_333 + 28)), (140, 141));
+        for (name, preset) in super::USER_AGENT_PRESETS {
+            assert!(!super::resolve_kweb_user_agent(preset, "Servo").contains('{'), "{name}");
+        }
+    }
+
     #[test]
     fn only_google_s_own_sign_in() {
         assert!(super::is_google_sign_in("https://accounts.google.com/signin?x=1"));

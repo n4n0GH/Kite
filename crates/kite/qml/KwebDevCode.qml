@@ -92,7 +92,10 @@ QQC2.ScrollView {
                 }
                 return row.topPadding + code.positionToRectangle(Math.max(0, at)).y
             }
-            Component.onCompleted: view.widest = Math.max(view.widest, row.implicitWidth)
+            // (Also when a block that is there gets another text.)
+            readonly property real wide: row.implicitWidth
+            onWideChanged: view.widest = Math.max(view.widest, wide)
+            Component.onCompleted: view.widest = Math.max(view.widest, wide)
             // (Behind the text.)
             Rectangle {
                 visible: view.markLine >= block.part.first && view.markLine < block.part.first + block.part.count

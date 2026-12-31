@@ -19,6 +19,17 @@ pub fn save(db: &Connection, page_url: &str, png: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Takes out the icons of sites that are neither in the history nor among `kept` (origins
+/// as `key` has them): each says that its site was visited.
+pub fn forget_unused(db: &Connection, kept: &std::collections::HashSet<String>) -> anyhow::Result<()> {
+    let visited: std::collections::HashSet<String> = crate::history::urls(db)?.iter().filter_map(|u| key(u)).collect();
+    let have: Vec<String> = db.prepare("SELECT url FROM icons")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    for url in have.iter().filter(|u| !visited.contains(*u) && !kept.contains(*u)) {
+        db.execute("DELETE FROM icons WHERE url = ?1", [url])?;
+    }
+    Ok(())
+}
+
 /// The icon for a page's site: its own origin first, else the same host
 /// under another scheme or port.
 pub fn for_url(db: &Connection, page_url: &str) -> anyhow::Result<Option<Vec<u8>>> {

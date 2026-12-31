@@ -43,17 +43,72 @@ impl Range {
 pub(crate) struct Mode {
     /// What the device is told to give: format, width, height, pictures a second.
     input: Option<(String, i32, i32, gst::Fraction)>,
-    /// The size it is made, if that is another.
-    size: Option<(i32, i32)>,
+    /// The size it is made, if that is another: across and down.
+    size: Option<(Side, Side)>,
+    /// The most pictures a second that are handed on.
+    pub most: Option<f64>,
     rate: i32,
+}
+
+/// How long a side of a picture is to be. What it is made to keeps its shape as far as the sides
+/// let it, and is changed no more than it must be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Side {
+    Exactly(i32),
+    Within(i32, i32),
+    /// As the other has it.
+    Open,
+}
+
+impl Side {
+    fn of(wish: &Range) -> Self {
+        let side = |value: f64| (value as i32).max(1);
+        match (wish.ideal, wish.min, wish.max) {
+            (Some(ideal), ..) => Self::Exactly(even(wish.best(ideal))),
+            (None, None, None) => Self::Open,
+            (None, min, max) => Self::Within(min.map_or(1, side), max.map_or(i32::MAX, side)),
+        }
+    }
+
+    /// Of a screen: no longer than it is, whatever is wished.
+    fn at_most(wish: &Range) -> Self {
+        let most = wish.ideal.into_iter().chain(wish.max).reduce(f64::min);
+        most.map_or(Self::Open, |most| Self::Within(1, (most as i32).max(1)))
+    }
+
+    /// The shortest it can be.
+    fn least(self) -> i32 {
+        match self {
+            Self::Exactly(value) | Self::Within(value, _) => value,
+            Self::Open => 1,
+        }
+    }
+
+    fn into_caps(self, caps: gst::caps::Builder<gst::caps::NoFeature>, name: &str) -> gst::caps::Builder<gst::caps::NoFeature> {
+        match self {
+            Self::Exactly(value) => caps.field(name, value),
+            Self::Within(min, max) if min < max => caps.field(name, gst::IntRange::new(min, max)),
+            Self::Within(min, _) => caps.field(name, min),
+            Self::Open => caps,
+        }
+    }
 }
 
 impl Mode {
     /// For a device that doesn't say what it can do.
     pub fn any(wish: &Wish) -> Result<Self, Trouble> {
-        let wished = wish.width != Range::default() || wish.height != Range::default();
-        let size = wished.then(|| (even(wish.width.best(640.)), even(wish.height.best(480.))));
-        Ok(Self { input: None, size, rate: 0 })
+        Ok(Self { input: None, size: Self::size(Side::of(&wish.width), Side::of(&wish.height)), most: None, rate: 0 })
+    }
+
+    /// For a shared screen or window, which has whatever size it has, and may get another: made
+    /// smaller if the page would have it so, and never larger.
+    pub fn of_screen(wish: &Wish) -> Self {
+        let most = wish.frame_rate.ideal.into_iter().chain(wish.frame_rate.max).reduce(f64::min);
+        Self { input: None, size: Self::size(Side::at_most(&wish.width), Side::at_most(&wish.height)), most: most.filter(|most| *most > 0.), rate: 0 }
+    }
+
+    fn size(width: Side, height: Side) -> Option<(Side, Side)> {
+        ((width, height) != (Side::Open, Side::Open)).then_some((width, height))
     }
 
     pub fn sound(wish: &Wish) -> Result<Self, Trouble> {
@@ -61,7 +116,7 @@ impl Mode {
         if !(8_000. ..=192_000.).contains(&rate) {
             return Err(Trouble::Unfit("sampleRate"));
         }
-        Ok(Self { input: None, size: None, rate: rate as i32 })
+        Ok(Self { input: None, size: None, most: None, rate: rate as i32 })
     }
 
     /// The best of what the device offers.
@@ -97,17 +152,17 @@ impl Mode {
         let best = |offers: &[(String, i32, i32, gst::Fraction)]| offers.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))).cloned();
         let as_it_is: Vec<_> = offers.iter().filter(|(_, w, h, _)| wish.width.takes(f64::from(*w)) && wish.height.takes(f64::from(*h))).cloned().collect();
         if let Some(offer) = best(&as_it_is) {
-            return Ok(Self { input: Some(offer), size: None, rate: 0 });
+            return Ok(Self { input: Some(offer), size: None, most: None, rate: 0 });
         }
         // Made smaller, from a larger one.
-        let size = (even(wish.width.best(640.)), even(wish.height.best(480.)));
-        offers.retain(|(_, width, _, _)| *width >= size.0);
+        let size = (Side::of(&wish.width), Side::of(&wish.height));
+        offers.retain(|(_, width, _, _)| *width >= size.0.least());
         if offers.is_empty() {
             return Err(Trouble::Unfit("width"));
         }
-        offers.retain(|(_, _, height, _)| *height >= size.1);
+        offers.retain(|(_, _, height, _)| *height >= size.1.least());
         let offer = best(&offers).ok_or(Trouble::Unfit("height"))?;
-        Ok(Self { input: Some(offer), size: Some(size), rate: 0 })
+        Ok(Self { input: Some(offer), size: Some(size), most: None, rate: 0 })
     }
 
     pub fn is_jpeg(&self) -> bool {
@@ -169,7 +224,7 @@ pub(crate) fn output_caps(kind: Kind, mode: &Mode) -> gst::Caps {
         Kind::Camera => {
             let mut caps = gst::Caps::builder("video/x-raw").field("format", "I420");
             if let Some((width, height)) = mode.size {
-                caps = caps.field("width", width).field("height", height).field("pixel-aspect-ratio", gst::Fraction::new(1, 1));
+                caps = height.into_caps(width.into_caps(caps, "width"), "height").field("pixel-aspect-ratio", gst::Fraction::new(1, 1));
             }
             caps.build()
         }
@@ -206,13 +261,57 @@ pub(crate) fn nothing_like(sample: &gst::Sample) -> gst::Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gstreamer::prelude::*;
+
+    /// What comes out of a picture of this size.
+    fn made(from: (i32, i32), mode: &Mode) -> (i32, i32) {
+        gst::init().unwrap();
+        let source = gst::ElementFactory::make("videotestsrc").property("num-buffers", 1i32).build().unwrap();
+        let caps = gst::Caps::builder("video/x-raw").field("width", from.0).field("height", from.1).build();
+        let filter = gst::ElementFactory::make("capsfilter").property("caps", caps).build().unwrap();
+        let mut chain = vec![source, filter];
+        chain.extend(converters(Kind::Camera, mode).iter().map(|name| gst::ElementFactory::make(name).build().unwrap()));
+        let sink = gstreamer_app::AppSink::builder().caps(&output_caps(Kind::Camera, mode)).sync(false).build();
+        chain.push(sink.clone().upcast());
+        let pipeline = gst::Pipeline::new();
+        pipeline.add_many(&chain).unwrap();
+        gst::Element::link_many(&chain).unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let info = video::VideoInfo::from_caps(sink.pull_sample().unwrap().caps().unwrap()).unwrap();
+        pipeline.set_state(gst::State::Null).unwrap();
+        (info.width() as i32, info.height() as i32)
+    }
+
+    #[test]
+    fn a_screen_keeps_its_shape() {
+        let most = |value| Range { max: Some(value), ..Range::default() };
+        let of = |from, width, height| made(from, &Mode::of_screen(&Wish { width, height, ..Wish::default() }));
+        let any = Range::default();
+        assert_eq!(of((2560, 1440), any, any), (2560, 1440));
+        assert_eq!(of((2560, 1440), most(1920.), most(1080.)), (1920, 1080));
+        assert_eq!(of((2560, 1440), Range::ideally(1280.), any), (1280, 720));
+        assert_eq!(of((3440, 1440), most(1920.), most(1080.)), (1920, 804), "a wide one");
+        assert_eq!(of((1080, 1920), most(1920.), most(1080.)), (608, 1080), "one that stands");
+        assert_eq!(of((801, 603), Range::ideally(1920.), Range::ideally(1080.)), (801, 603), "a window is not blown up");
+        assert_eq!(Mode::of_screen(&Wish { frame_rate: Range { max: Some(5.), ideal: Some(30.), ..any }, ..Wish::default() }).most, Some(5.));
+    }
+
+    #[test]
+    fn a_side_the_page_leaves_open() {
+        let mode = |width, height| Mode::any(&Wish { width, height, ..Wish::default() }).unwrap();
+        let any = Range::default();
+        assert_eq!(made((640, 480), &mode(Range::exactly(320.), any)), (320, 240));
+        assert_eq!(made((1280, 720), &mode(any, Range::ideally(360.))), (640, 360));
+        assert_eq!(made((1920, 1080), &mode(Range { max: Some(1280.), ..any }, any)), (1280, 720));
+        assert_eq!(made((640, 480), &mode(Range::exactly(320.), Range::exactly(320.))), (320, 320));
+    }
 
     fn choose(wish: Wish) -> Result<((i32, i32), bool), Trouble> {
         gst::init().unwrap();
         let caps: gst::Caps = "video/x-raw,width=640,height=480,framerate=30/1;video/x-raw,width=1280,height=720,framerate={30/1,10/1};image/jpeg,width=1920,height=1080,framerate=30/1;video/x-raw,width=1920,height=1080,framerate=5/1"
             .parse()
             .unwrap();
-        Mode::choose(&caps, &wish).map(|mode| (mode.size.unwrap_or_else(|| mode.input.as_ref().map(|(_, w, h, _)| (*w, *h)).unwrap()), mode.is_jpeg()))
+        Mode::choose(&caps, &wish).map(|mode| (made(mode.input.as_ref().map(|(_, w, h, _)| (*w, *h)).unwrap(), &mode), mode.is_jpeg()))
     }
 
     #[test]
@@ -224,6 +323,7 @@ mod tests {
         assert_eq!(choose(Wish { width: Range::ideally(1920.), height: Range::ideally(1080.), ..Wish::default() }), Ok(((1920, 1080), true)));
         assert_eq!(choose(wide(Range { min: Some(1000.), ..Range::default() })), Ok(((1280, 720), false)));
         assert_eq!(choose(Wish { width: Range::exactly(320.), height: Range::exactly(240.), ..Wish::default() }), Ok(((320, 240), false)), "made smaller");
+        assert_eq!(choose(wide(Range::exactly(320.))), Ok(((320, 240), false)), "in its shape");
         assert_eq!(choose(wide(Range { min: Some(4000.), ..Range::default() })), Err(Trouble::Unfit("width")));
         assert_eq!(choose(Wish { frame_rate: Range { min: Some(60.), ..Range::default() }, ..Wish::default() }), Err(Trouble::Unfit("frameRate")));
     }

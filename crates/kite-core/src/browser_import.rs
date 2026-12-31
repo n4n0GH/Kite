@@ -1,7 +1,7 @@
 //! Bookmarks of other browsers on this machine, read from their profiles: the
 //! Firefox family, the Chromium family and Falkon, also as Flatpak and Snap.
 
-use crate::bookmarks::{Bookmarks, Kind, Node};
+use crate::bookmarks::{Kind, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -89,12 +89,29 @@ fn falkon_profiles(browser: &str, dir: &Path, out: &mut Vec<Source>) {
     }
 }
 
-/// The profiles found, for a home directory and its config directory.
+/// The profiles found, for a home directory and its config directory. (The one in the home
+/// directory too, where that is another: a Flatpak has a config directory of its own, and
+/// shows the user's, once the user lets it, where it is.)
 pub fn detect(home: &Path, config: &Path) -> Vec<Source> {
+    let mut out = detect_in(home, config);
+    let usual = home.join(".config");
+    if usual != config {
+        for found in detect_in(home, &usual) {
+            if !out.iter().any(|source| source.path == found.path) {
+                out.push(found);
+            }
+        }
+    }
+    out
+}
+
+fn detect_in(home: &Path, config: &Path) -> Vec<Source> {
     let mut out = Vec::new();
     let flatpak = |app: &str| home.join(".var/app").join(app);
     for (browser, dir, app) in FIREFOXES {
         firefox_profiles(browser, &home.join(dir), &mut out);
+        // (Where Firefox makes new profiles since 147: "mozilla/firefox" for ".mozilla/firefox".)
+        firefox_profiles(browser, &config.join(dir.trim_start_matches('.')), &mut out);
         firefox_profiles(&format!("{browser} (Flatpak)"), &flatpak(app).join(dir), &mut out);
     }
     firefox_profiles("Firefox (Snap)", &home.join("snap/firefox/common/.mozilla/firefox"), &mut out);
@@ -113,7 +130,7 @@ pub fn read(source: &Source) -> anyhow::Result<Vec<Node>> {
     match source.family {
         Family::Firefox => read_firefox(&source.path),
         Family::Chromium => read_chromium(&source.path),
-        Family::Falkon => Ok(Bookmarks::load(source.path.clone()).root.children),
+        Family::Falkon => Ok(crate::bookmarks::parse(&std::fs::read(&source.path)?)?.0),
     }
 }
 
@@ -324,6 +341,19 @@ mod tests {
             found,
             ["Firefox (default-release)", "Firefox (Flatpak) (work)", "Chromium (Default)", "Chromium (Work)", "Brave (Default)", "Falkon (default)",]
         );
+    }
+
+    #[test]
+    fn a_flatpak_finds_what_the_user_lets_it_see() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, own) = (dir.path().join("h"), dir.path().join("h/.var/app/kite/config"));
+        places(&home.join(".config/mozilla/firefox/abc.default/places.sqlite"));
+        write(&home.join(".config/google-chrome/Default/Bookmarks"), "{}");
+        write(&own.join("chromium/Default/Bookmarks"), "{}");
+        let found: Vec<String> = detect(&home, &own).iter().map(Source::label).collect();
+        assert_eq!(found, ["Chromium (Default)", "Firefox (default)", "Google Chrome (Default)"]);
+        // (Each once where the two are the same.)
+        assert_eq!(detect(&home, &home.join(".config")).len(), 2);
     }
 
     #[test]

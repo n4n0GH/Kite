@@ -8,7 +8,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
 const PORT: u16 = 5353;
@@ -32,11 +32,24 @@ struct Desk {
     questions: Vec<Question>,
 }
 
-static DESK: OnceLock<Mutex<Desk>> = OnceLock::new();
-static SOCKETS: OnceLock<Vec<(UdpSocket, SocketAddr)>> = OnceLock::new();
+/// Where names are asked for and answered: by this address of the computer's, in its network.
+struct Line {
+    socket: UdpSocket,
+    group: SocketAddr,
+    of: IpAddr,
+}
+
+static DESK: LazyLock<Mutex<Desk>> = LazyLock::new(Mutex::default);
+/// There is something to ask.
+static ASKS: Condvar = Condvar::new();
+static LINES: Mutex<Vec<Arc<Line>>> = Mutex::new(Vec::new());
 
 fn desk() -> MutexGuard<'static, Desk> {
-    DESK.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
+    DESK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lines() -> MutexGuard<'static, Vec<Arc<Line>>> {
+    LINES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 static NEW: kweb_bridge::Question<IpAddr, Option<String>> = kweb_bridge::Question::with("a name for this computer", name_here);
@@ -71,11 +84,11 @@ fn name_here(address: IpAddr) -> Option<String> {
     if !crate::net::own_addresses_here(false).contains(&address) {
         return None;
     }
-    static CLEARS: std::sync::Once = std::sync::Once::new();
+    static CLEARS: Once = Once::new();
     CLEARS.call_once(|| kweb_bridge::on_gone(|process| desk().own.retain(|_, (_, whose)| *whose != process)));
     let name = format!("{}.local", uuid::Uuid::new_v4());
     desk().own.insert(name.clone(), (address, asker()));
-    sockets();
+    look_at_networks();
     Some(name)
 }
 
@@ -96,8 +109,9 @@ impl Drop for Name {
 
 /// Asks the network who has that name.
 pub fn resolve(name: &str, answer: Answer) {
+    static NAMES: crate::Few = crate::Few::new();
     let name = name.to_owned();
-    let _ = std::thread::Builder::new().name("rtc-name".into()).spawn(move || answer(RESOLVE.ask(name).flatten()));
+    NAMES.run("rtc-name", Box::new(move || answer(RESOLVE.ask(name).flatten())));
 }
 
 fn resolve_here(name: &str, answer: Answer) {
@@ -107,33 +121,38 @@ fn resolve_here(name: &str, answer: Answer) {
     if own.is_some() {
         return answer(own);
     }
+    look_at_networks();
     let now = Instant::now();
     desk().questions.push(Question { name, answer, until: now + PATIENCE, again: now });
-    sockets();
+    ASKS.notify_all();
 }
 
-fn sockets() -> &'static [(UdpSocket, SocketAddr)] {
-    SOCKETS.get_or_init(|| {
-        let mut all = Vec::new();
-        for address in if_addrs::get_if_addrs().unwrap_or_default() {
-            if address.is_loopback() {
-                continue;
-            }
-            let made = match address.ip() {
-                IpAddr::V4(ip) => open(Some(ip), 0).map(|s| (s, SocketAddr::from((GROUP, PORT)))),
-                IpAddr::V6(_) => open(None, address.index.unwrap_or(0)).map(|s| (s, SocketAddr::from((GROUP6, PORT)))),
-            };
-            match made {
-                Ok(made) => all.push(made),
-                Err(e) => log::debug!("No names at {}: {e}", address.name),
-            }
+/// Has a line in each network there is now. (The computer may have moved to another since.)
+fn look_at_networks() {
+    static ASKER: Once = Once::new();
+    ASKER.call_once(|| drop(std::thread::Builder::new().name("rtc-names-ask".into()).spawn(ask)));
+    // (If they can't be told just now, those there are stay.)
+    let Ok(there) = if_addrs::get_if_addrs() else { return };
+    let mut lines = lines();
+    lines.retain(|line| there.iter().any(|address| address.ip() == line.of));
+    for address in there.iter().filter(|address| !address.is_loopback()) {
+        let of = address.ip();
+        if lines.iter().any(|line| line.of == of) {
+            continue;
         }
-        for at in 0..all.len() {
-            let _ = std::thread::Builder::new().name("rtc-names".into()).spawn(move || listen(at));
+        let (made, group) = match of {
+            IpAddr::V4(ip) => (open(Some(ip), 0), SocketAddr::from((GROUP, PORT))),
+            IpAddr::V6(_) => (open(None, address.index.unwrap_or(0)), SocketAddr::from((GROUP6, PORT))),
+        };
+        match made {
+            Ok(socket) => {
+                let line = Arc::new(Line { socket, group, of });
+                lines.push(line.clone());
+                let _ = std::thread::Builder::new().name("rtc-names".into()).spawn(move || listen(&line));
+            }
+            Err(e) => log::debug!("No names at {}: {e}", address.name),
         }
-        let _ = std::thread::Builder::new().name("rtc-names-ask".into()).spawn(ask);
-        all
-    })
+    }
 }
 
 fn open(v4: Option<Ipv4Addr>, interface: u32) -> io::Result<UdpSocket> {
@@ -155,17 +174,18 @@ fn open(v4: Option<Ipv4Addr>, interface: u32) -> io::Result<UdpSocket> {
             socket.set_multicast_loop_v6(true)?;
         }
     }
+    // (Now and then it is looked whether the network is still there.)
+    socket.set_read_timeout(Some(Duration::from_secs(60)))?;
     Ok(socket.into())
 }
 
 fn ask() {
     loop {
-        std::thread::sleep(Duration::from_millis(50));
-        let now = Instant::now();
         let mut over = Vec::new();
         let mut send = Vec::new();
         {
-            let mut desk = desk();
+            let mut desk = ASKS.wait_while(desk(), |desk| desk.questions.is_empty()).unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
             let mut at = 0;
             while at < desk.questions.len() {
                 let q = &mut desk.questions[at];
@@ -189,24 +209,30 @@ fn ask() {
                 write_name(&mut packet, &name);
                 packet.extend([0, kind, 0, 1]);
             }
-            for (socket, group) in sockets() {
-                let _ = socket.send_to(&packet, group);
+            for line in lines().iter() {
+                let _ = line.socket.send_to(&packet, line.group);
             }
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-fn listen(at: usize) {
-    // (The sockets are there as soon as whoever started this is done.)
-    while SOCKETS.get().is_none() {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let (socket, group) = &sockets()[at];
+/// Until its network is gone.
+fn listen(line: &Arc<Line>) {
+    let Line { socket, group, .. } = &**line;
     let mut buffer = [0u8; 9000];
     loop {
-        let Ok((length, _)) = socket.recv_from(&mut buffer) else {
-            std::thread::sleep(Duration::from_secs(1));
-            continue;
+        let length = match socket.recv_from(&mut buffer) {
+            Ok((length, _)) => length,
+            Err(error) => {
+                if !lines().iter().any(|there| Arc::ptr_eq(there, line)) {
+                    return;
+                }
+                if !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                continue;
+            }
         };
         let Some(message) = read(&buffer[..length]) else { continue };
         match message {

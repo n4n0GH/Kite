@@ -20,6 +20,8 @@ use crate::{now, Answer, Shape, FORGET, MOST, PAUSE, RESUME, SAMPLES};
 /// How much waits here to be heard, in nanoseconds. More would be heard later than need be, less
 /// might come too late when the computer is busy.
 pub(crate) const AHEAD: u64 = 120_000_000;
+/// How much may wait at the very most, also while it is paused, in nanoseconds.
+const MOST_WAITING: u64 = 30_000_000_000;
 /// How much of that the sound server's sink has. (It begins to play when it has it all: that is
 /// GStreamer's way, whose own 200 ms would never come together here.)
 const SINK: Duration = Duration::from_millis(90);
@@ -154,6 +156,12 @@ impl Stream {
             std::thread::sleep(Duration::from_nanos(lasts));
             return self.answer(Answer { runs: false, ahead: 0, at: now() });
         };
+        // (Whoever writes waits for the answers, and stops when there is enough. One that doesn't
+        // would fill the memory.)
+        if self.shape.nanoseconds(output.source.current_level_bytes() as usize) > MOST_WAITING {
+            log::warn!("kweb: a page's sound comes faster than it is played");
+            return None;
+        }
         output.push(samples, lasts);
         if !self.paused {
             self.set(gst::State::Playing);

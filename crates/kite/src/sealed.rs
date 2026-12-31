@@ -70,7 +70,7 @@ fn all_stores(profile_root: &Path) -> Vec<String> {
 }
 
 /// At start, before QML. `private`: a `--private` run keeps nothing (its folder goes at
-/// exit), so nothing is sealed or asked of the wallet.
+/// exit), so no cookies are sealed, and no key is asked of the wallet for them.
 pub fn init(profile_root: &Path, wanted: bool, private: bool) {
     let stores = all_stores(profile_root);
     let any_sealed = stores.iter().any(|s| CookieStore::exists(&store_dir(profile_root, s))) || kweb_has_sealed(profile_root);
@@ -101,11 +101,15 @@ pub fn init(profile_root: &Path, wanted: bool, private: bool) {
     if let Some(key) = st.key.as_ref() {
         for store in stores {
             let dir = store_dir(profile_root, &store);
-            let mut cookies = match CookieStore::load(&dir, key) {
-                Ok(c) => c,
+            let mut cookies = match CookieStore::load_or_put_aside(&dir, key) {
+                Ok((c, aside)) => {
+                    if aside {
+                        st.trouble = "The cookies Kite kept sealed don't open with the key that is in KDE Wallet now, so sites will have you logged out. Kite has started over; the old file is still in its profile, as Cookies.sealed.old.".into();
+                    }
+                    c
+                }
                 Err(e) => {
-                    // (Left as it is: perhaps the wallet's key was replaced.)
-                    log::warn!("cookies: the sealed store of {dir:?} doesn't open: {e}");
+                    log::warn!("cookies: the sealed store of {dir:?} can't be read: {e}");
                     continue;
                 }
             };
@@ -127,7 +131,6 @@ pub fn init(profile_root: &Path, wanted: bool, private: bool) {
         }
     }
     log::info!("cookies: {}", if st.seal { "sealed, the key in KDE Wallet" } else { "kept by QtWebEngine, unsealed" });
-    #[cfg(feature = "kweb")]
     kweb::set_storage_key(st.key.as_ref().map(|k| **k), st.seal);
     let seal = st.seal;
     *state() = Some(st);
@@ -155,31 +158,43 @@ pub fn trouble() -> String {
 /// Writes the stores that changed. `exit`: the last time; with sealing off, the sealed
 /// stores were given to QtWebEngine at start and go.
 pub fn save_all(exit: bool) {
-    let mut guard = state();
-    let Some(st) = guard.as_mut() else { return };
-    let Some(key) = st.key.as_ref() else { return };
-    for (store, cookies) in st.stores.iter_mut() {
-        if !st.seal {
-            if exit {
-                cookies.remove_file();
+    // One after the other, or an older state could be written over a newer one.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    // (Written without holding the stores: the interface's thread puts every cookie that
+    // changes into them, and would wait for the disk.)
+    let mut to_write = vec![];
+    if let Some(State { key: Some(key), seal, stores, .. }) = state().as_mut() {
+        for (store, cookies) in stores.iter_mut() {
+            if !*seal {
+                if exit {
+                    cookies.remove_file();
+                }
+            } else if cookies.dirty() {
+                to_write.push((store.clone(), cookies.to_write(key)));
             }
-        } else if cookies.dirty() {
-            if let Err(e) = cookies.save(key) {
-                log::warn!("cookies: couldn't write the sealed store {store:?}: {e}");
+        }
+    }
+    for (store, file) in to_write {
+        if let Err(e) = file.and_then(|file| file.write()) {
+            log::warn!("cookies: couldn't write the sealed store {store:?}: {e}");
+            if let Some(cookies) = state().as_mut().and_then(|st| st.stores.get_mut(&store)) {
+                cookies.not_written();
             }
         }
     }
 }
 
 /// A store's cookies go (Clear Browsing Data, a container cleared): at once here, as
-/// QtWebEngine's own telling of it may come after Kite has gone. Without the key they go
-/// with their file, or they would be back at the next start that has it.
+/// QtWebEngine's own telling of it may come after Kite has gone. Of a store that isn't
+/// open (no key) the file goes, or they would be back at the next start that has it.
 pub fn clear(store: &str) {
     if let Some(s) = state().as_mut() {
         if let Some(c) = s.stores.get_mut(store) {
             c.clear();
-        } else if s.key.is_none() && valid_store(store) {
-            let _ = std::fs::remove_file(store_dir(&s.profile_root, store).join(kite_core::sealed::COOKIES_FILE));
+            let _ = std::fs::remove_file(store_dir(&s.profile_root, store).join(kite_core::sealed::COOKIES_FILE_OLD));
+        } else if valid_store(store) {
+            CookieStore::remove_files(&store_dir(&s.profile_root, store));
         }
     }
     save_all(false);
@@ -261,12 +276,12 @@ pub unsafe extern "C" fn kite_sealed_cookie_event(store: *const c_char, json: *c
             let Some(key) = st.key.as_ref() else { return };
             if !st.stores.contains_key(store.as_str()) {
                 let dir = store_dir(&st.profile_root, &store);
-                match CookieStore::load(&dir, key) {
-                    Ok(c) => {
+                match CookieStore::load_or_put_aside(&dir, key) {
+                    Ok((c, _)) => {
                         st.stores.insert(store.to_string(), c);
                     }
                     Err(e) => {
-                        log::warn!("cookies: the sealed store of {dir:?} doesn't open: {e}");
+                        log::warn!("cookies: the sealed store of {dir:?} can't be read: {e}");
                         return;
                     }
                 }

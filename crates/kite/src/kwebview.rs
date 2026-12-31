@@ -156,8 +156,6 @@ pub(crate) fn spelling_changed() {
     kweb::spelling::configure(settings);
 }
 
-/// Whether, and how long after, a tab that has gone to another site lets go of the pages
-/// it kept of the site it left (Settings → Browsing; `kweb::set_left_site_release`).
 /// At most 60 frames a second in kweb's pages, whatever the screen's rate (Settings →
 /// Browsing; `kweb::set_frame_rate_cap`).
 pub(crate) fn frame_rate_cap_changed() {
@@ -165,6 +163,8 @@ pub(crate) fn frame_rate_cap_changed() {
     kweb::set_frame_rate_cap(capped.then_some(60.));
 }
 
+/// Whether, and how long after, a tab that has gone to another site lets go of the pages
+/// it kept of the site it left (Settings → Browsing; `kweb::set_left_site_release`).
 pub(crate) fn left_site_release_changed() {
     let after = {
         let settings = app().shared.settings();
@@ -197,42 +197,39 @@ pub(crate) fn cross_origin_isolation_changed() {
     kweb::set_cross_origin_isolation(on);
 }
 
-/// Clearing cookies (with site storage) and/or the cache (Settings → Privacy, on quitting)
-/// reaches kweb's own store: through the engine while it runs, else in its files.
-pub(crate) fn clear(cookies_and_storage: bool, cache: bool) {
-    if STARTED.get().is_some() {
-        engine().clear(cookies_and_storage, cache);
-    } else {
-        kweb::Engine::clear_stored(&app().shared.profile.root.join("kweb"), cookies_and_storage, cookies_and_storage, cache);
-        if cookies_and_storage {
-            crate::push::clear(|who| who.container.is_empty());
+/// Clears cookies, what else sites stored, and/or the cache in kweb's own store, of a
+/// container or ("") outside them (containers.rs): through the engine while it runs, else
+/// in its files.
+pub(crate) fn clear(id: &str, cookies: bool, storage: bool, cache: bool) {
+    match (STARTED.get().is_some(), id) {
+        (true, "") => engine().clear(cookies, storage, cache),
+        (true, id) => engine().clear_container(id, cookies, storage, cache),
+        (false, id) => {
+            clear_files(id, cookies, storage, cache);
+            if storage {
+                let id = id.to_owned();
+                crate::push::clear(move |who| who.container == id);
+            }
         }
     }
 }
 
-/// A container's cookies and storage and/or cache (containers.rs): through the engine
-/// while it runs, else in its files.
-pub(crate) fn clear_container(id: &str, cookies: bool, storage: bool, cache: bool) {
-    if STARTED.get().is_some() {
-        engine().clear_container(id, cookies, storage, cache);
-    } else {
-        let dir = kweb::Engine::container_dir(&app().shared.profile.root.join("kweb"), id);
-        kweb::Engine::clear_stored(&dir, cookies, storage, cache);
-        if storage {
-            let id = id.to_owned();
-            crate::push::clear(move |who| who.container == id);
-        }
-    }
+/// The files `clear` is about, deleted: for when no engine holds them.
+pub(crate) fn clear_files(id: &str, cookies: bool, storage: bool, cache: bool) {
+    let profile = app().shared.profile.root.join("kweb");
+    let dir = if id.is_empty() { profile } else { kweb::Engine::container_dir(&profile, id) };
+    kweb::Engine::clear_stored(&dir, cookies, storage, cache);
 }
 
-/// kweb's cookies of these very domains, and nothing else of the sites (an extension's
-/// `browsingData.removeCookies` with `hostnames`): a container's, or the profile's own (`None`).
-pub(crate) fn forget_cookies_of(container: Option<&str>, domains: Vec<String>) {
+/// kweb's cookies of these very domains (`under`: and of names under them), and nothing else
+/// of the sites (an extension's `browsingData.removeCookies` with `hostnames`, and a
+/// container's cookies kept "until Kite closes"): a container's, or the profile's own (`None`).
+pub(crate) fn forget_cookies_of(container: Option<&str>, domains: Vec<String>, under: bool) {
     if STARTED.get().is_some() {
-        engine().forget_cookies_of(container, domains);
+        engine().forget_cookies_of(container, domains, under);
     } else {
         let dir = container.map_or_else(kweb_dir, |id| kweb::Engine::container_dir(&kweb_dir(), id));
-        kweb::Engine::forget_stored_cookies_of(&dir, &domains);
+        kweb::Engine::forget_stored_cookies_of(&dir, &domains, under);
     }
 }
 
@@ -1148,8 +1145,8 @@ pub unsafe extern "C" fn kweb_view_new(
 ) -> *mut KwebHandle {
     crate::ffi::guard("kweb_view_new", || {
         // SAFETY: `url` is null or a NUL-terminated string C++ keeps for the call; `container`
-        // is null or a NUL-terminated string C++ keeps for the call; `ctx` is C++'s to pass
-        // on, not read here.
+        // is null or a NUL-terminated string C++ keeps for the call; `ctx` is C++'s, given back
+        // to its functions and not read here.
         unsafe {
             let container = text(&container);
             let view = engine().new_view(width, height, scale, text(&url), Some(dark != 0), private != 0, (!container.is_empty()).then_some(container));
@@ -1542,55 +1539,10 @@ pub unsafe extern "C" fn kweb_view_resize(h: *mut KwebHandle, width: u32, height
     })
 }
 
-/// A download of a kweb page's (kweb::downloads): saved to `path`. 1 if it could be.
-#[no_mangle]
-pub unsafe extern "C" fn kweb_download_accept(id: u64, path: *const c_char) -> c_int {
-    crate::ffi::guard("kweb_download_accept", || {
-        // SAFETY: `path` is null or a NUL-terminated string C++ keeps for the call.
-        unsafe {
-            let path = crate::ffi::owned_text(path);
-            kweb::downloads::accept(id, std::path::Path::new(&path)) as c_int
-        }
-    })
-}
-
 /// Calls a download off; its file goes.
 #[no_mangle]
 pub extern "C" fn kweb_download_cancel(id: u64) {
     crate::ffi::guard("kweb_download_cancel", || kweb::downloads::cancel(id))
-}
-
-/// How far a download is: `received` and `total` (-1: not known) bytes; the return value
-/// 0 under way, 1 complete, 2 failed, 3 cancelled, 4 failed because its file could not be
-/// written, -1 not known.
-#[no_mangle]
-pub unsafe extern "C" fn kweb_download_state(id: u64, received: *mut i64, total: *mut i64) -> c_int {
-    crate::ffi::guard("kweb_download_state", || {
-        // SAFETY: `received` points to C++'s i64, written for the call; `total` points to
-        // C++'s i64, written for the call.
-        unsafe {
-            match kweb::downloads::state(id) {
-                Some((got, size, state)) => {
-                    *received = got as i64;
-                    *total = size.map_or(-1, |s| s as i64);
-                    match state {
-                        kweb::downloads::State::InProgress => 0,
-                        kweb::downloads::State::Complete => 1,
-                        kweb::downloads::State::Failed => 2,
-                        kweb::downloads::State::Cancelled => 3,
-                        kweb::downloads::State::FailedToWrite => 4,
-                    }
-                }
-                None => -1,
-            }
-        }
-    })
-}
-
-/// Kite is done with a download.
-#[no_mangle]
-pub extern "C" fn kweb_download_forget(id: u64) {
-    crate::ffi::guard("kweb_download_forget", || kweb::downloads::forget(id))
 }
 
 /// The refresh rate of the screen the view is on, in hertz: its frame clock's.
@@ -1610,8 +1562,8 @@ pub unsafe extern "C" fn kweb_view_set_frame_rate(h: *mut KwebHandle, hz: f64) {
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set_screen(h: *mut KwebHandle, screen: *const i32, window: *const i32) {
     crate::ffi::guard("kweb_view_set_screen", || {
-        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `screen` is C++'s to pass
-        // on, not read here; `window` is C++'s to pass on, not read here.
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `screen` and `window` point
+        // to its four and six numbers.
         unsafe {
             let s = std::slice::from_raw_parts(screen, 4);
             let w = std::slice::from_raw_parts(window, 6);
@@ -1632,8 +1584,8 @@ pub unsafe extern "C" fn kweb_view_set_screen(h: *mut KwebHandle, screen: *const
 }
 
 /// 0 focused, 1 visible, 2 dark, 3 smooth scrolling (of every view: whether a scroll
-/// that a page asks to be smooth is), 4 muted, 6 forced dark, 7 the focus comes with Tab (`on`:
-/// forwards).
+/// that a page asks to be smooth is), 4 muted, 5 the camera and the microphone closed, 6 forced
+/// dark, 7 the focus comes with Tab (`on`: forwards).
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_int) {
     crate::ffi::guard("kweb_view_set", || {
@@ -1700,8 +1652,8 @@ pub unsafe extern "C" fn kweb_view_watch_network(h: *mut KwebHandle, on: c_int) 
 }
 
 /// What an answer held, as JSON: `{known, type, length, kept, text}` for what reads as
-/// text (no more than a mebibyte of it), `{…, base64}` for a picture of at most 4 MiB,
-/// and neither for anything else. `known` is false when nothing is kept for the number.
+/// text (no more than a mebibyte of it), `{…, base64}` for a picture that was kept whole
+/// (`kept` is as much as `length` then), and neither for anything else. `known` is false when nothing is kept for the number.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_net_content(h: *mut KwebHandle, id: u64) -> KiteBuf {
     crate::ffi::guard("kweb_view_net_content", || {
@@ -1722,10 +1674,19 @@ pub unsafe extern "C" fn kweb_view_net_content(h: *mut KwebHandle, id: u64) -> K
                                 .any(|kind| essence.contains(kind))
                             || (essence.is_empty() && std::str::from_utf8(&content[..content.len().min(4096)]).is_ok());
                         if essence.starts_with("image/") && !essence.contains("svg") {
-                            said["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(content));
+                            // (What was kept of a larger one is a picture cut off.)
+                            if content.len() >= *length {
+                                said["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(content));
+                            }
                         } else if texty || essence.contains("svg") {
                             let shown = &content[..content.len().min(MOST_TEXT)];
-                            said["text"] = json!(String::from_utf8_lossy(shown));
+                            // (In the encoding the answer names, or its first bytes; else UTF-8.)
+                            let named = content_type.split(';').skip(1).find_map(|part| {
+                                let (name, value) = part.split_once('=')?;
+                                name.trim().eq_ignore_ascii_case("charset").then(|| value.trim().trim_matches('"').to_owned())
+                            });
+                            let encoding = named.and_then(|name| encoding_rs::Encoding::for_label(name.as_bytes())).unwrap_or(encoding_rs::UTF_8);
+                            said["text"] = json!(encoding.decode(shown).0);
                             said["shown"] = json!(shown.len());
                         }
                         said
@@ -1739,7 +1700,9 @@ pub unsafe extern "C" fn kweb_view_net_content(h: *mut KwebHandle, id: u64) -> K
     })
 }
 
-/// What became of a context menu: 0 closed (or done by Kite), 1 cut, 2 copy, 3 paste, 4 select all.
+/// What became of a context menu: 0 closed (or done by Kite), 1 cut, 2 copy, 3 paste, 4 select all,
+/// of a video or sound 5 play or pause, 6 loop, 7 its controls, 11 picture-in-picture, and
+/// 8 paste without the look, 9 undo, 10 redo.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_answer_menu(h: *mut KwebHandle, id: u64, action: c_int) {
     crate::ffi::guard("kweb_view_answer_menu", || {
@@ -1897,7 +1860,7 @@ pub unsafe extern "C" fn kweb_view_answer_dialog(h: *mut KwebHandle, id: u64, ac
 
 /// The page written to `path` as a PDF, for the paper that `settings` says
 /// (`kweb::PrintSettings` as JSON); `asked` is the page's own question (a dialog of the kind
-/// "print"), or 0. The event "printed" says when it is done, also if it could not be.
+/// "print"), or 0. The event "printed" says when it is done, also if it could not be written.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_print(h: *mut KwebHandle, path: *const c_char, settings: *const c_char, asked: u64) {
     crate::ffi::guard("kweb_view_print", || {
@@ -2265,6 +2228,16 @@ pub unsafe extern "C" fn kweb_view_mouse_left(h: *mut KwebHandle) {
     })
 }
 
+/// The modifier keys and mouse buttons (Qt's) held just before the next pointer event.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_held(h: *mut KwebHandle, qt_modifiers: u32, buttons: u32) {
+    crate::ffi::guard("kweb_view_held", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        // (Qt's first five buttons are numbered as pages know them.)
+        unsafe { (*h).view.held(modifiers_of(qt_modifiers), (buttons & 0x1f) as u16) }
+    })
+}
+
 /// `button`: Qt's (1 left, 2 right, 4 middle, 8 back, 16 forward).
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_mouse_button(h: *mut KwebHandle, x: f32, y: f32, button: c_int, down: c_int) {
@@ -2328,7 +2301,7 @@ pub unsafe extern "C" fn kweb_view_key(
             let code = code_of(scan_code);
             (*h).view.key(kweb::KeyInput {
                 down: down != 0,
-                key: key_of(qt_key as u32, text(&key_text)),
+                key: key_of(qt_key as u32, text(&key_text), qt_modifiers & 0x0200_0000 != 0),
                 code,
                 location: location_of(code, keypad),
                 modifiers: modifiers_of(qt_modifiers),
@@ -2365,7 +2338,7 @@ fn location_of(code: Code, keypad: bool) -> Location {
 }
 
 /// Qt's key to the DOM's: a named key, or the text it types.
-fn key_of(qt: u32, text: &str) -> Key {
+fn key_of(qt: u32, text: &str, shift: bool) -> Key {
     use NamedKey as N;
     let named = match qt {
         0x0100_0000 => N::Escape,
@@ -2405,6 +2378,18 @@ fn key_of(qt: u32, text: &str) -> Key {
         0x0100_0039 => N::F10,
         0x0100_003a => N::F11,
         0x0100_003b => N::F12,
+        0x0100_003c => N::F13,
+        0x0100_003d => N::F14,
+        0x0100_003e => N::F15,
+        0x0100_003f => N::F16,
+        0x0100_0040 => N::F17,
+        0x0100_0041 => N::F18,
+        0x0100_0042 => N::F19,
+        0x0100_0043 => N::F20,
+        0x0100_0044 => N::F21,
+        0x0100_0045 => N::F22,
+        0x0100_0046 => N::F23,
+        0x0100_0047 => N::F24,
         0x0100_0055 => N::ContextMenu,
         _ => {
             // What it types; with Ctrl held Qt gives a control character, so the key's own
@@ -2413,6 +2398,7 @@ fn key_of(qt: u32, text: &str) -> Key {
             return match typed {
                 Some(_) => Key::Character(text.to_owned()),
                 None => match char::from_u32(qt).filter(|c| qt < 0x0100_0000 && !c.is_control()) {
+                    Some(c) if shift => Key::Character(c.to_uppercase().collect()),
                     Some(c) => Key::Character(c.to_lowercase().collect()),
                     None => Key::Named(N::Unidentified),
                 },
@@ -2508,9 +2494,16 @@ fn code_of(scan: u32) -> Code {
         (81, Code::Numpad3),
         (82, Code::Numpad0),
         (83, Code::NumpadDecimal),
+        (85, Code::Lang5),
         (86, Code::IntlBackslash),
         (87, Code::F11),
         (88, Code::F12),
+        (89, Code::IntlRo),
+        (90, Code::Lang3),
+        (91, Code::Lang4),
+        (92, Code::Convert),
+        (93, Code::KanaMode),
+        (94, Code::NonConvert),
         (96, Code::NumpadEnter),
         (97, Code::ControlRight),
         (98, Code::NumpadDivide),
@@ -2526,10 +2519,34 @@ fn code_of(scan: u32) -> Code {
         (109, Code::PageDown),
         (110, Code::Insert),
         (111, Code::Delete),
+        (113, Code::AudioVolumeMute),
+        (114, Code::AudioVolumeDown),
+        (115, Code::AudioVolumeUp),
+        (117, Code::NumpadEqual),
         (119, Code::Pause),
+        (121, Code::NumpadComma),
+        (122, Code::Lang1),
+        (123, Code::Lang2),
+        (124, Code::IntlYen),
         (125, Code::MetaLeft),
         (126, Code::MetaRight),
         (127, Code::ContextMenu),
+        (163, Code::MediaTrackNext),
+        (164, Code::MediaPlayPause),
+        (165, Code::MediaTrackPrevious),
+        (166, Code::MediaStop),
+        (183, Code::F13),
+        (184, Code::F14),
+        (185, Code::F15),
+        (186, Code::F16),
+        (187, Code::F17),
+        (188, Code::F18),
+        (189, Code::F19),
+        (190, Code::F20),
+        (191, Code::F21),
+        (192, Code::F22),
+        (193, Code::F23),
+        (194, Code::F24),
     ];
     let kernel = scan.wrapping_sub(8);
     KEYS.iter().find(|(k, _)| *k == kernel).map_or(Code::Unidentified, |(_, code)| *code)
@@ -2583,13 +2600,16 @@ mod tests {
 
     #[test]
     fn keys_from_qt() {
-        assert_eq!(key_of(0x0100_0004, "\r"), Key::Named(NamedKey::Enter));
-        assert_eq!(key_of(0x41, "a"), Key::Character("a".into()));
-        assert_eq!(key_of(0x41, "A"), Key::Character("A".into()));
+        assert_eq!(key_of(0x0100_0004, "\r", false), Key::Named(NamedKey::Enter));
+        assert_eq!(key_of(0x41, "a", false), Key::Character("a".into()));
+        assert_eq!(key_of(0x41, "A", false), Key::Character("A".into()));
         // Ctrl+A: Qt's text is the control character.
-        assert_eq!(key_of(0x41, "\u{1}"), Key::Character("a".into()));
-        assert_eq!(key_of(0xe4, "ä"), Key::Character("ä".into()));
-        assert_eq!(key_of(0x0100_0012, ""), Key::Named(NamedKey::ArrowLeft));
+        assert_eq!(key_of(0x41, "\u{1}", false), Key::Character("a".into()));
+        assert_eq!(key_of(0xe4, "ä", false), Key::Character("ä".into()));
+        assert_eq!(key_of(0x0100_0012, "", false), Key::Named(NamedKey::ArrowLeft));
+        // Ctrl+Shift+P: the key's own letter, as it would be typed.
+        assert_eq!(key_of(0x50, "\u{10}", true), Key::Character("P".into()));
+        assert_eq!(key_of(0x0100_003c, "", false), Key::Named(NamedKey::F13));
         assert_eq!(code_of(38), Code::KeyA);
         assert_eq!(code_of(36), Code::Enter);
         assert_eq!(code_of(0), Code::Unidentified);

@@ -30,7 +30,7 @@ struct Frame {
 }
 
 static FRAMES: Mutex<Vec<Frame>> = Mutex::new(Vec::new());
-/// (Those of frames that never answered are not kept for good.)
+/// How many are kept: those of frames that never answered go as newer ones come.
 const MOST: usize = 256;
 
 fn frames() -> MutexGuard<'static, Vec<Frame>> {

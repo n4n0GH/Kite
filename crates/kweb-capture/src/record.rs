@@ -1,13 +1,13 @@
-//! Recording tracks into a file, for `MediaRecorder`: WebM (VP8 or VP9 pictures, Opus sound) or
+//! Recording tracks into a file, for `MediaRecorder`: WebM (VP8 pictures, Opus sound) or
 //! Ogg (Opus), packed as they come and handed out piece by piece.
 
-use crate::{Kind, Listener, Track};
+use crate::{lock, Kind, Listener, Track};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app::{AppSink, AppSinkCallbacks};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Container {
@@ -15,17 +15,12 @@ pub enum Container {
     Ogg,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pictures {
-    Vp8,
-    Vp9,
-}
-
 /// What a recording is made as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
     pub container: Container,
-    pub pictures: Option<Pictures>,
+    /// VP8 (VP9 would do too; Firefox records none).
+    pub pictures: bool,
     pub sound: bool,
 }
 
@@ -40,31 +35,18 @@ impl Format {
             .filter_map(|p| p.trim().strip_prefix("codecs="))
             .flat_map(|list| list.trim_matches(['"', '\'']).split(',').map(|c| c.trim().to_owned()).collect::<Vec<_>>())
             .collect();
-        let pictures_named = codecs.iter().find_map(|c| match c.as_str() {
-            "vp8" | "vp8.0" => Some(Pictures::Vp8),
-            "vp9" | "vp9.0" => Some(Pictures::Vp9),
-            _ => None,
-        });
-        // (VP9 too would do; Firefox records none.)
+        let names_pictures = codecs.iter().any(|c| matches!(c.as_str(), "vp8" | "vp8.0"));
         if codecs.iter().any(|c| !matches!(c.as_str(), "vp8" | "vp8.0" | "opus")) {
             return None;
         }
         let format = match kind {
-            "" => Format {
-                container: if has_pictures { Container::WebM } else { Container::Ogg },
-                pictures: has_pictures.then_some(Pictures::Vp8),
-                sound: has_sound,
-            },
-            "video/webm" => Format { container: Container::WebM, pictures: has_pictures.then(|| pictures_named.unwrap_or(Pictures::Vp8)), sound: has_sound },
-            "audio/webm" if pictures_named.is_none() => Format { container: Container::WebM, pictures: None, sound: true },
-            "audio/ogg" | "application/ogg" if pictures_named.is_none() => Format { container: Container::Ogg, pictures: None, sound: true },
+            "" => Format { container: if has_pictures { Container::WebM } else { Container::Ogg }, pictures: has_pictures, sound: has_sound },
+            "video/webm" => Format { container: Container::WebM, pictures: has_pictures, sound: has_sound },
+            "audio/webm" if !names_pictures => Format { container: Container::WebM, pictures: false, sound: true },
+            "audio/ogg" | "application/ogg" if !names_pictures => Format { container: Container::Ogg, pictures: false, sound: true },
             _ => return None,
         };
-        let elements = match format.pictures {
-            Some(Pictures::Vp8) => &["vp8enc"][..],
-            Some(Pictures::Vp9) => &["vp9enc"],
-            None => &[],
-        };
+        let elements = if format.pictures { &["vp8enc"][..] } else { &[] };
         let mux = if format.container == Container::WebM { "webmmux" } else { "oggmux" };
         // (Asked before anything else of GStreamer, it ended the page's process.)
         let all_there = gst::init().is_ok()
@@ -76,28 +58,27 @@ impl Format {
     pub fn mime(&self) -> String {
         match (self.container, self.pictures, self.sound) {
             (Container::Ogg, ..) => "audio/ogg; codecs=opus".into(),
-            (Container::WebM, None, _) => "audio/webm; codecs=opus".into(),
-            (Container::WebM, Some(p), sound) => {
-                let name = if p == Pictures::Vp8 { "vp8" } else { "vp9" };
-                if sound {
-                    format!("video/webm; codecs=\"{name}, opus\"")
-                } else {
-                    format!("video/webm; codecs={name}")
-                }
-            }
+            (Container::WebM, false, _) => "audio/webm; codecs=opus".into(),
+            (Container::WebM, true, true) => "video/webm; codecs=\"vp8, opus\"".into(),
+            (Container::WebM, true, false) => "video/webm; codecs=vp8".into(),
         }
     }
 }
 
-fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
-    what.lock().unwrap_or_else(|e| e.into_inner())
+/// What the thread that hands out a recording is told.
+enum Word {
+    Pause,
+    Resume,
+    Stop,
+    /// All is made (`None`), or why it can't go on.
+    Over(Option<String>),
 }
 
 pub struct Recorder {
-    pipeline: gst::Pipeline,
     sources: Vec<(gstreamer_app::AppSrc, Listener)>,
     made: Arc<Mutex<Vec<u8>>>,
-    stop: Mutex<Option<Sender<()>>>,
+    /// (A thread that has come to its end hears no more: nothing starts the pipeline again.)
+    tell: Sender<Word>,
 }
 
 impl Recorder {
@@ -123,7 +104,7 @@ impl Recorder {
         pipeline.add_many([&mux, sink.upcast_ref()]).map_err(|e| e.to_string())?;
         mux.link(&sink).map_err(|e| e.to_string())?;
         let mut sources = Vec::new();
-        let pictures = tracks.iter().find(|t| t.kind() == Kind::Camera && !t.ended()).filter(|_| format.pictures.is_some());
+        let pictures = tracks.iter().find(|t| t.kind() == Kind::Camera && !t.ended()).filter(|_| format.pictures);
         let sound = tracks.iter().find(|t| t.kind() == Kind::Microphone && !t.ended()).filter(|_| format.sound);
         for track in pictures.into_iter().chain(sound) {
             let (source, listener) = track.listen();
@@ -135,7 +116,7 @@ impl Recorder {
             chain.push(queue.build().map_err(|e| e.to_string())?);
             if track.kind() == Kind::Camera {
                 chain.push(make("videoconvert")?);
-                let encoder = make(if format.pictures == Some(Pictures::Vp9) { "vp9enc" } else { "vp8enc" })?;
+                let encoder = make("vp8enc")?;
                 encoder.set_property("deadline", 1i64);
                 encoder.set_property("cpu-used", 8i32);
                 encoder.set_property("lag-in-frames", 0i32);
@@ -170,41 +151,65 @@ impl Recorder {
                 })
                 .build(),
         );
-        pipeline.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
+        let (tell, told) = channel();
+        if let Some(bus) = pipeline.bus() {
+            let tell = tell.clone();
+            bus.set_sync_handler(move |_, message| {
+                match message.view() {
+                    gst::MessageView::Error(e) => drop(tell.send(Word::Over(Some(e.error().to_string())))),
+                    gst::MessageView::Eos(_) => drop(tell.send(Word::Over(None))),
+                    _ => {}
+                }
+                gst::BusSyncReply::Drop
+            });
+        }
+        let halt = |pipeline: &gst::Pipeline| {
+            let _ = pipeline.set_state(gst::State::Null);
+            if let Some(bus) = pipeline.bus() {
+                bus.unset_sync_handler();
+            }
+        };
+        if let Err(e) = pipeline.set_state(gst::State::Playing) {
+            halt(&pipeline);
+            return Err(e.to_string());
+        }
         // What is made, handed out as asked, until the end of all of it.
-        let (stop, stopping) = channel::<()>();
-        let (bus, made_by_now, pipeline_end) = (pipeline.bus(), made.clone(), pipeline.clone());
+        let made_by_now = made.clone();
         std::thread::Builder::new()
             .name("recorder".into())
             .spawn(move || {
-                let pace = every.unwrap_or(Duration::from_millis(250));
-                let mut asked_to_stop = false;
+                let mut next = every.map(|pace| Instant::now() + pace);
+                let mut stopping = false;
                 let outcome = loop {
-                    if let Some(message) =
-                        bus.as_ref().and_then(|bus| bus.timed_pop_filtered(gst::ClockTime::from_mseconds(5), &[gst::MessageType::Eos, gst::MessageType::Error]))
-                    {
-                        match message.view() {
-                            gst::MessageView::Error(e) => break Some(e.error().to_string()),
-                            _ => break None,
+                    let word = match next {
+                        Some(when) => told.recv_timeout(when.saturating_duration_since(Instant::now())),
+                        None => told.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    };
+                    match word {
+                        Ok(Word::Over(outcome)) => break outcome,
+                        Ok(Word::Pause) if !stopping => drop(pipeline.set_state(gst::State::Paused)),
+                        Ok(Word::Resume) if !stopping => drop(pipeline.set_state(gst::State::Playing)),
+                        Ok(Word::Pause | Word::Resume) => {}
+                        Ok(Word::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                            (stopping, next) = (true, None);
+                            // (One that rests never comes to the end of its stream.)
+                            let _ = pipeline.set_state(gst::State::Playing);
                         }
-                    }
-                    match stopping.recv_timeout(if asked_to_stop { Duration::from_millis(5) } else { pace }) {
-                        Ok(()) | Err(RecvTimeoutError::Disconnected) if !asked_to_stop => asked_to_stop = true,
-                        _ => {}
-                    }
-                    if every.is_some() && !asked_to_stop {
-                        let piece = std::mem::take(&mut *lock(&made_by_now));
-                        if !piece.is_empty() {
-                            give(piece);
+                        Err(RecvTimeoutError::Timeout) => {
+                            next = every.map(|pace| Instant::now() + pace);
+                            let piece = std::mem::take(&mut *lock(&made_by_now));
+                            if !piece.is_empty() {
+                                give(piece);
+                            }
                         }
                     }
                 };
-                let _ = pipeline_end.set_state(gst::State::Null);
+                halt(&pipeline);
                 give(std::mem::take(&mut *lock(&made_by_now)));
                 ended(outcome);
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { pipeline, sources, made, stop: Mutex::new(Some(stop)) })
+        Ok(Self { sources, made, tell })
     }
 
     /// What has been made since it was last asked (`requestData()`).
@@ -213,10 +218,10 @@ impl Recorder {
     }
 
     pub fn pause(&self) {
-        let _ = self.pipeline.set_state(gst::State::Paused);
+        let _ = self.tell.send(Word::Pause);
     }
     pub fn resume(&self) {
-        let _ = self.pipeline.set_state(gst::State::Playing);
+        let _ = self.tell.send(Word::Resume);
     }
 
     /// The end: what is still on its way is packed, handed out, and `ended` told.
@@ -224,9 +229,7 @@ impl Recorder {
         for (source, _) in &self.sources {
             let _ = source.end_of_stream();
         }
-        if let Some(stop) = lock(&self.stop).take() {
-            let _ = stop.send(());
-        }
+        let _ = self.tell.send(Word::Stop);
     }
 }
 

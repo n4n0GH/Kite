@@ -5,6 +5,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "consolecomplete.js" as Complete
 import "sourcemap.js" as SourceMap
+import "plaintext.js" as PlainText
 
 // The console of kweb's developer tools (KwebDevTools.qml): what the page writes to
 // its console, and a line to evaluate code in the page.
@@ -57,8 +58,6 @@ FocusScope {
     property var history: []
     property int historyAt: -1
     property string draft: ""
-    property int errors: 0
-    property int warnings: 0
 
     // kind: "msg" a line of the page, "in" code that was evaluated, "out" what it gave,
     // "err" what it failed with, "prop" a part of an opened value, "note" a remark of
@@ -244,8 +243,6 @@ FocusScope {
     onLevelsChanged: refilter()
     function clear() {
         log.clear()
-        errors = 0
-        warnings = 0
         dev.call("release", [], null)
         // (The page's global, kept for completion, was let go with the rest.)
         globalOid = 0
@@ -387,8 +384,6 @@ FocusScope {
             }
             level = "log"
         }
-        if (level === "error") errors++
-        else if (level === "warning") warnings++
         // The same line again counts up the one before, unless the times are shown: then each
         // has its own.
         const last = log.count > 0 ? log.get(log.count - 1) : null
@@ -414,6 +409,18 @@ FocusScope {
             con.closeCompletion()
             if (!con.preserve) con.clear()
             else con.add(con.row("note", "Navigated to " + url))
+        }
+        // (Lines kept over it: the values in them are of the page that is gone, whose numbers
+        // are others' in this one. They stay to be read, and can't be opened.)
+        function onGenerationChanged() {
+            con.globalOid = 0
+            con.forgetNames()
+            for (let i = 0; i < log.count; i++) {
+                const r = log.get(i)
+                if (r.oid > 0) log.setProperty(i, "oid", 0)
+                if (r.nid > 0) log.setProperty(i, "nid", 0)
+                if (r.lazy) log.setProperty(i, "lazy", false)
+            }
         }
         function onSaid(m) {
             // A promise that was shown has settled.
@@ -559,14 +566,21 @@ FocusScope {
         dev.evaluate(code, r => {
             if (!r) add(row("err", "No answer from the page.", {vt: "error"}))
             else if (r.err) {
-                // The engine has written the same error to the page's console: once is enough.
+                // The engine has written the same error to the page's console, with its kind
+                // ("Uncaught TypeError: …") and, below, where: once is enough.
+                const first = t => String(t).split("\n")[0]
+                let says = "Uncaught: " + r.err.message
                 for (let i = log.count - 1; i >= Math.max(0, from); i--) {
                     const l = log.get(i)
-                    if (l.kind === "msg" && l.level === "error" && l.count === 1 && l.text.startsWith("Uncaught") && l.text.endsWith(r.err.message)) { log.remove(i); errors--; break }
+                    if (l.kind === "msg" && l.level === "error" && l.count === 1 && l.text.startsWith("Uncaught") && first(l.text).endsWith(first(r.err.message))) {
+                        says = first(l.text) + r.err.message.substring(first(r.err.message).length)
+                        log.remove(i)
+                        break
+                    }
                 }
                 // (Where in the line that was typed says nothing.)
                 const stack = r.err.stack.trim().split("\n").filter(l => l !== "" && !/^@:\d+:\d+$/.test(l))
-                add(row("err", "Uncaught: " + r.err.message + (stack.length > 0 ? "\n" + stack.map(l => "    " + l).join("\n") : ""), {vt: "error"}))
+                add(row("err", says + (stack.length > 0 ? "\n" + stack.map(l => "    " + l).join("\n") : ""), {vt: "error"}))
             } else add(valueRow("out", r.ok))
             Qt.callLater(view.positionViewAtEnd)
         })
@@ -775,7 +789,6 @@ FocusScope {
                 // When it was written: beside the first row of its text, small and dimmed. On
                 // hovering, the date and how long after the line above.
                 Text {
-                    id: timeLabel
                     visible: con.times && line.depth === 0
                     x: Kirigami.Units.gridUnit * 1.5
                     anchors.baseline: line.kind === "table" ? undefined : value.baseline
@@ -914,7 +927,6 @@ FocusScope {
                     // Where the line was written: the file's name and the line, the whole
                     // address on hovering; a click opens it in Sources at that line.
                     Text {
-                        id: placeLink
                         visible: line.depth === 0 && line.src !== ""
                         anchors.verticalCenter: parent.verticalCenter
                         // (In the original file, where a source map knows it.)
@@ -930,8 +942,8 @@ FocusScope {
                         width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 14, (line.width - opener.x) * 0.4)
                         HoverHandler { id: placeHover; cursorShape: Qt.PointingHandCursor }
                         TapHandler { onTapped: line.origSrc !== "" ? con.dev.openSource(line.origSrc, line.origLine) : con.dev.openSource(line.src, line.srcLine) }
-                        QQC2.ToolTip.text: (line.origSrc !== "" ? line.origSrc + ":" + line.origLine + "\n(ran at " : "")
-                                           + line.src + (line.srcLine > 0 ? ":" + line.srcLine : "") + (line.origSrc !== "" ? ")" : "")
+                        QQC2.ToolTip.text: PlainText.tipText((line.origSrc !== "" ? line.origSrc + ":" + line.origLine + "\n(ran at " : "")
+                                           + line.src + (line.srcLine > 0 ? ":" + line.srcLine : "") + (line.origSrc !== "" ? ")" : ""))
                         QQC2.ToolTip.visible: placeHover.hovered
                         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }

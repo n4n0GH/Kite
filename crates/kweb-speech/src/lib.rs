@@ -304,7 +304,12 @@ impl Connection {
     }
 
     fn answer(&mut self) -> Result<Vec<String>, Error> {
-        let answer = self.answers.recv_timeout(PATIENCE).map_err(|_| Error::from(ErrorKind::TimedOut))?;
+        let Ok(answer) = self.answers.recv_timeout(PATIENCE) else {
+            // (It may still come, and would then be taken for that of the next line: this
+            // connection is of no more use. Whatever is said next fails, and gets another.)
+            let _ = self.to.shutdown(std::net::Shutdown::Both);
+            return Err(ErrorKind::TimedOut.into());
+        };
         // (3xx to 5xx: it could not.)
         if answer.last().is_some_and(|line| line.starts_with('2')) {
             Ok(answer)

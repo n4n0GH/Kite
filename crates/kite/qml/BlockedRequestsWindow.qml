@@ -10,6 +10,8 @@ import "plaintext.js" as PlainText
 ManagerWindow {
     id: w
     property string host: ""
+    // From a private window: what was blocked in those is kept apart, and goes with the last.
+    property bool inPrivate: false
     title: "Blocked on " + host + " — Kite"
     width: Kirigami.Units.gridUnit * 40
     height: Kirigami.Units.gridUnit * 28
@@ -19,9 +21,9 @@ ManagerWindow {
         property var items: []
         property string filter: ""
         readonly property var shown: filter === "" ? items : items.filter(i => i.url.toLowerCase().includes(filter.toLowerCase()))
-        function reload() { items = JSON.parse(Browser.adblockBlockedList(w.host)) }
+        function reload() { items = JSON.parse(Browser.adblockBlockedList(w.host, w.inPrivate)) }
         Component.onCompleted: reload()
-        Connections { target: w; function onHostChanged() { page.reload() } }
+        Connections { target: w; function onHostChanged() { page.reload() } function onInPrivateChanged() { page.reload() } }
         // (The page goes on loading, and blocking.)
         Timer { interval: 1000; repeat: true; running: w.visible && w.active; onTriggered: page.reload() }
         function time(ms) { return new Date(ms).toLocaleTimeString(Qt.locale(), Locale.ShortFormat) }
@@ -54,7 +56,7 @@ ManagerWindow {
                 text: "Clear List"
                 icon.name: "edit-clear-list"
                 enabled: page.items.length > 0
-                onTriggered: { Browser.adblockClearBlocked(w.host); page.reload() }
+                onTriggered: { Browser.adblockClearBlocked(w.host, w.inPrivate); page.reload() }
             }
         ]
         ListView {
@@ -78,7 +80,7 @@ ManagerWindow {
                         text: page.kind(modelData.kind) + " — " + page.time(modelData.at) + (modelData.replaced ? " — given a stand-in instead" : "")
                     }
                 }
-                QQC2.ToolTip.text: PlainText.plain(modelData.url)
+                QQC2.ToolTip.text: PlainText.tipText(modelData.url)
                 QQC2.ToolTip.visible: hovered && modelData.url.length > 80
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 onClicked: entryMenu.popup()

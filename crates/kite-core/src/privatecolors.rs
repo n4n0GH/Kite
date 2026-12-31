@@ -137,12 +137,17 @@ pub fn scheme_path() -> anyhow::Result<PathBuf> {
     // (In a Flatpak, after the desktop's colors changed: those.)
     let desktop = crate::desktopcolors::current().and_then(|p| std::fs::read_to_string(p).ok()).or_else(desktop_scheme);
     let text = scheme_text(&desktop.unwrap_or_default());
-    // (KWin watches the file: only a change is written.)
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-        std::fs::create_dir_all(&base)?;
-        crate::util::write_atomic(&path, text.as_bytes())?;
-    }
+    std::fs::create_dir_all(&base)?;
+    write_if_other(&path, &text)?;
     Ok(path)
+}
+
+/// (KWin watches the file: only a change is written.)
+fn write_if_other(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(path).ok().as_deref() != Some(text) {
+        crate::util::write_atomic(path, text.as_bytes())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -184,10 +189,9 @@ mod tests {
         let path = dir.path().join(SCHEME_FILE);
         crate::util::write_atomic(&path, scheme_text("").as_bytes()).unwrap();
         let before = std::fs::metadata(&path).unwrap().modified().unwrap();
-        // (As scheme_path does, given the same text.)
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(scheme_text("").as_str()) {
-            crate::util::write_atomic(&path, b"changed").unwrap();
-        }
+        write_if_other(&path, &scheme_text("")).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+        write_if_other(&path, "other").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "other");
     }
 }

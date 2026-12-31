@@ -9,7 +9,8 @@
 
 use base64::Engine;
 use std::path::Path;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 /// The certificate authorities to trust, read once.
@@ -92,7 +93,7 @@ pub fn tls() -> TlsConfig {
 /// How requests leave this machine ("privacy.proxy"): the pages', which Chromium is
 /// told by its switches, and Kite's own (filter lists, search suggestions, add-ons,
 /// what extensions fetch through Kite, a certificate looked up, yt-dlp). One answer for
-/// all of them: with a proxy set for pages only, the rest went out directly, with the
+/// all of them (with the desktop's proxy see [`follow_desktop`]): with a proxy set for pages only, the rest went out directly, with the
 /// address the proxy was there to keep to itself.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Route {
@@ -182,6 +183,80 @@ pub fn route() -> Route {
     ROUTE.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The proxy the desktop's settings name for an address ("" for none), which may take its
+/// time: the pages go by it, while the HTTP library knows the environment alone.
+type AskDesktop = fn(&str) -> String;
+
+struct Desktop {
+    ask: AskDesktop,
+    /// What it said of an address out on the internet, and when.
+    known: Option<(Instant, String)>,
+    asking: bool,
+}
+
+static DESKTOP: Mutex<Option<Desktop>> = Mutex::new(None);
+static DESKTOP_SAID: Condvar = Condvar::new();
+
+/// Names the one to ask for the desktop's proxy, and asks it at once, for the first
+/// request not to wait.
+pub fn follow_desktop(ask: AskDesktop) {
+    *DESKTOP.lock().unwrap_or_else(|e| e.into_inner()) = Some(Desktop { ask, known: None, asking: false });
+    ask_desktop();
+}
+
+fn ask_desktop() {
+    let mut desktop = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(d) = desktop.as_mut().filter(|d| !d.asking) else { return };
+    let ask = d.ask;
+    let started = std::thread::Builder::new().name("proxy".into()).spawn(move || {
+        let said = ask("https://example.org/");
+        if let Some(d) = DESKTOP.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            d.known = Some((Instant::now(), said));
+            d.asking = false;
+        }
+        DESKTOP_SAID.notify_all();
+    });
+    d.asking = started.is_ok();
+}
+
+/// The desktop's proxy, as asked in the last minute or so. (Only the first answer is waited
+/// for, and not for long.)
+fn desktop_proxy() -> Option<String> {
+    let known = |d: &Option<Desktop>| d.as_ref().and_then(|d| d.known.clone());
+    let desktop = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    desktop.as_ref()?;
+    let fresh = known(&desktop).is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(60));
+    drop(desktop);
+    if !fresh {
+        ask_desktop();
+    }
+    let desktop = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    let waiting = |d: &mut Option<Desktop>| d.as_ref().is_some_and(|d| d.known.is_none() && d.asking);
+    let (desktop, _) = DESKTOP_SAID.wait_timeout_while(desktop, Duration::from_secs(3), waiting).unwrap_or_else(|e| e.into_inner());
+    known(&desktop).map(|(_, address)| address).filter(|address| !address.is_empty())
+}
+
+/// [`config`] for a request to that address, which may be one the desktop's proxy isn't
+/// for (this computer, the local network). Asks the desktop each time: not on the thread
+/// that draws.
+pub fn config_for(url: &str) -> ConfigBuilder {
+    let ask = DESKTOP.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|d| d.ask);
+    match (route(), ask) {
+        (Route::System, Some(ask)) => timed().proxy(proxy_at(&ask(url))),
+        _ => config(),
+    }
+}
+
+/// "" gives none. One that can't be made is no reason to go without: nowhere it is then.
+fn proxy_at(address: &str) -> Option<ureq::Proxy> {
+    if address.is_empty() {
+        return None;
+    }
+    Some(ureq::Proxy::new(address).or_else(|_| ureq::Proxy::new(&format!("socks5h://{}:{}", NOWHERE.0, NOWHERE.1))).expect("a proxy address"))
+}
+
+type ConfigBuilder = ureq::config::ConfigBuilder<ureq::typestate::AgentScope>;
+
 /// The start of an agent's settings, with [`tls`] in them, the [`route`] requests take,
 /// and an end to waiting: for requests that need more (a shorter timeout, statuses that
 /// aren't errors).
@@ -189,23 +264,23 @@ pub fn route() -> Route {
 /// The times are for a server that stops answering, which would else hold whatever
 /// asked for good (a list's update, and with it a child's profile waiting for its lists):
 /// half a minute to connect, a minute for the answer to begin, a quarter of an hour in all.
-pub fn config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
-    use std::time::Duration;
-    let config = ureq::Agent::config_builder()
+pub fn config() -> ConfigBuilder {
+    let route = route();
+    match (&route, route.proxy_address()) {
+        // (One in the environment the library takes by itself, with what it isn't for.)
+        (Route::System, _) if ureq::Proxy::try_from_env().is_some() => timed(),
+        (Route::System, _) => timed().proxy(desktop_proxy().and_then(|address| proxy_at(&address))),
+        (_, Some(address)) => timed().proxy(proxy_at(&address)),
+        _ => timed().proxy(None),
+    }
+}
+
+fn timed() -> ConfigBuilder {
+    ureq::Agent::config_builder()
         .tls_config(tls())
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
-        .timeout_global(Some(Duration::from_secs(15 * 60)));
-    let route = route();
-    match (&route, route.proxy_address()) {
-        // (From the environment, as the library does by itself.)
-        (Route::System, _) => config,
-        (Route::Direct, _) => config.proxy(None),
-        // (One that can't be made is no reason to go without: nowhere it is then.)
-        (_, Some(address)) => config
-            .proxy(Some(ureq::Proxy::new(&address).or_else(|_| ureq::Proxy::new(&format!("socks5h://{}:{}", NOWHERE.0, NOWHERE.1))).expect("a proxy address"))),
-        _ => config,
-    }
+        .timeout_global(Some(Duration::from_secs(15 * 60)))
 }
 
 /// An agent for a plain request.
@@ -216,6 +291,25 @@ pub fn agent() -> ureq::Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (One test for all of it: who is asked holds for the whole process.)
+    #[test]
+    fn the_desktops_proxy_is_followed() {
+        if ureq::Proxy::try_from_env().is_some() {
+            return;
+        }
+        follow_desktop(|url| match url {
+            "https://example.org/" => "http://proxy.lan:3128".into(),
+            "http://127.0.0.1:1/" => String::new(),
+            _ => "nonsense://".into(),
+        });
+        let host = |config: ConfigBuilder| config.build().proxy().map(|p| p.host().to_owned());
+        assert_eq!(host(config()).as_deref(), Some("proxy.lan"));
+        assert_eq!(host(config_for("http://127.0.0.1:1/")), None, "not for this computer");
+        assert_eq!(host(config_for("https://other.example/")).as_deref(), Some(NOWHERE.0), "one that can't be used: nowhere");
+        *DESKTOP.lock().unwrap() = None;
+        assert_eq!(host(config()), None);
+    }
 
     #[test]
     fn requests_take_the_route_the_settings_name() {

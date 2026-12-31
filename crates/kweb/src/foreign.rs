@@ -83,12 +83,33 @@ pub(crate) fn painter(tx: Sender<Cmd>) -> pixels::foreign::Painter {
 struct Paintings {
     /// The keys being painted now.
     under_way: Vec<u64>,
-    /// The last few painted: key, size, pixels.
-    done: Vec<(u64, u32, u32, Arc<Vec<u8>>)>,
+    /// The last few painted: when, key, size, pixels.
+    done: Vec<(Instant, u64, u32, u32, Arc<Vec<u8>>)>,
 }
 
-/// How many paintings are kept.
+/// How many paintings are kept, of what size in all, and for how long.
 const KEPT: usize = 8;
+const KEPT_BYTES: usize = 64 * 1024 * 1024;
+const KEPT_FOR: Duration = Duration::from_secs(60);
+
+impl Paintings {
+    fn keep(&mut self, key: u64, width: u32, height: u32, pixels: Vec<u8>) {
+        self.done.push((Instant::now(), key, width, height, Arc::new(pixels)));
+        self.tidy();
+    }
+
+    fn tidy(&mut self) {
+        self.done.retain(|(when, ..)| when.elapsed() < KEPT_FOR);
+        while self.done.len() > KEPT || self.done.iter().map(|(.., pixels)| pixels.len()).sum::<usize>() > KEPT_BYTES {
+            self.done.remove(0);
+        }
+    }
+}
+
+/// Drops what is kept: some of it may be a private page's.
+pub(crate) fn forget() {
+    paintings().0.lock().unwrap_or_else(|e| e.into_inner()).done.clear();
+}
 
 fn paintings() -> &'static (Mutex<Paintings>, Condvar) {
     static PAINTINGS: OnceLock<(Mutex<Paintings>, Condvar)> = OnceLock::new();
@@ -97,7 +118,7 @@ fn paintings() -> &'static (Mutex<Paintings>, Condvar) {
 
 /// The painting of `key` if it is kept, as a new copy.
 fn kept(paintings: &Paintings, key: u64) -> Option<pixels::foreign::Painted> {
-    paintings.done.iter().find(|(done, ..)| *done == key).map(|(_, width, height, pixels)| pixels::foreign::Painted {
+    paintings.done.iter().find(|(_, done, ..)| *done == key).map(|(_, _, width, height, pixels)| pixels::foreign::Painted {
         width: *width,
         height: *height,
         pixels: pixels.to_vec(),
@@ -127,6 +148,7 @@ fn paint(tx: &Sender<Cmd>, xhtml: &str, width: f32, height: f32, scale: f32) -> 
     let _under_way = {
         let (lock, changed) = paintings();
         let mut paintings = lock.lock().unwrap_or_else(|e| e.into_inner());
+        paintings.tidy();
         let give_up = started + AT_MOST;
         loop {
             if let Some(painted) = kept(&paintings, key) {
@@ -192,10 +214,7 @@ fn paint(tx: &Sender<Cmd>, xhtml: &str, width: f32, height: f32, scale: f32) -> 
     }
     {
         let mut paintings = paintings().0.lock().unwrap_or_else(|e| e.into_inner());
-        if paintings.done.len() == KEPT {
-            paintings.done.remove(0);
-        }
-        paintings.done.push((key, black.width, black.height, Arc::new(pixels.clone())));
+        paintings.keep(key, black.width, black.height, pixels.clone());
     }
     Some(pixels::foreign::Painted { width: black.width, height: black.height, pixels })
 }

@@ -8,7 +8,9 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
+use rustix::io::Errno;
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -160,13 +162,15 @@ pub struct Link {
 
 impl Link {
     /// The threads that send and that hear. `gone` is called when the other side has closed
-    /// its end, or is no more.
+    /// its end, or is no more; or has not read what it was sent for as long as `patience`.
     pub fn start(
         socket: OwnedFd,
         name: &str,
+        patience: Option<Duration>,
         mut heard: impl FnMut(&Arc<Link>, Packet) + Send + 'static,
         gone: impl FnOnce() + Send + 'static,
     ) -> std::io::Result<Arc<Link>> {
+        rustix::net::sockopt::set_socket_timeout(&socket, rustix::net::sockopt::Timeout::Send, patience)?;
         let socket = Arc::new(socket);
         let (out, to_send) = mpsc::channel();
         let link = Arc::new(Link { out, closed: AtomicBool::new(false), packets: AtomicU64::new(0) });
@@ -175,10 +179,13 @@ impl Link {
             for next in to_send {
                 match next {
                     ToSend::Packet(bytes, handed) => {
+                        // (One left out, and the other side would wait for it for ever: then
+                        // rather no more of it at all.)
                         if let Err(error) = send(&own, &bytes, &handed) {
-                            if !matches!(error, rustix::io::Errno::PIPE | rustix::io::Errno::CONNRESET) {
+                            if !matches!(error, Errno::PIPE | Errno::CONNRESET) {
                                 log::error!("kweb: a packet of {} bytes was not sent: {error}", bytes.len());
                             }
+                            break;
                         }
                     }
                     ToSend::Flush(done) => {
@@ -192,10 +199,17 @@ impl Link {
         // (Weakly, so that a link nobody holds any more closes.)
         let weak = Arc::downgrade(&link);
         std::thread::Builder::new().name(format!("from {name}")).spawn(move || {
-            while let Ok(Some(packet)) = receive(&socket) {
-                let Some(link) = weak.upgrade() else { break };
-                heard(&link, packet);
+            let hears = std::panic::AssertUnwindSafe(|| {
+                while let Ok(Some(packet)) = receive(&socket) {
+                    let Some(link) = weak.upgrade() else { break };
+                    heard(&link, packet);
+                }
+            });
+            // (Whatever ends it, `gone` is told: who waits there would else wait for ever.)
+            if std::panic::catch_unwind(hears).is_err() {
+                log::error!("kweb: a bridge ended with a panic");
             }
+            let _ = rustix::net::shutdown(&*socket, rustix::net::Shutdown::Both);
             if let Some(link) = weak.upgrade() {
                 link.closed.store(true, Ordering::SeqCst);
             }
@@ -213,18 +227,23 @@ impl Link {
         self.packets.load(Ordering::SeqCst)
     }
 
-    pub fn send(&self, kind: Kind, topic: &str, number: u64, body: &[u8], mut handed: Vec<OwnedFd>) {
+    /// Whether it could be made into a packet.
+    pub fn send(&self, kind: Kind, topic: &str, number: u64, body: &[u8], mut handed: Vec<OwnedFd>) -> bool {
         let apart = body.len() > LONG;
         if apart {
             match in_memory(body) {
                 Ok(file) => handed.push(file),
-                Err(error) => return log::error!("kweb: no memory for \"{topic}\" ({} bytes): {error}", body.len()),
+                Err(error) => {
+                    log::error!("kweb: no memory for \"{topic}\" ({} bytes): {error}", body.len());
+                    return false;
+                }
             }
         }
         if handed.len() > MOST_HANDED {
-            return log::error!("kweb: \"{topic}\" has too many file descriptors: {}", handed.len());
+            log::error!("kweb: \"{topic}\" has too many file descriptors: {}", handed.len());
+            return false;
         }
-        let Ok(head) = postcard::to_stdvec(&Head { kind, topic, number, apart }) else { return };
+        let Ok(head) = postcard::to_stdvec(&Head { kind, topic, number, apart }) else { return false };
         let mut bytes = Vec::with_capacity(4 + head.len() + if apart { 0 } else { body.len() });
         bytes.extend((head.len() as u32).to_le_bytes());
         bytes.extend(head);
@@ -234,6 +253,7 @@ impl Link {
         if self.out.send(ToSend::Packet(bytes, handed)).is_ok() {
             self.packets.fetch_add(1, Ordering::SeqCst);
         }
+        true
     }
 
     pub fn flush(&self) {
@@ -255,13 +275,19 @@ fn in_memory(body: &[u8]) -> std::io::Result<OwnedFd> {
 fn send(socket: &OwnedFd, bytes: &[u8], handed: &[OwnedFd]) -> Result<(), rustix::io::Errno> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_HANDED))];
     let handed: Vec<_> = handed.iter().map(|fd| fd.as_fd()).collect();
+    let mut short = 0;
     loop {
         let mut with = SendAncillaryBuffer::new(&mut space);
         if !handed.is_empty() {
             with.push(SendAncillaryMessage::ScmRights(&handed));
         }
         match rustix::net::sendmsg(socket, &[IoSlice::new(bytes)], &mut with, SendFlags::NOSIGNAL) {
-            Err(rustix::io::Errno::INTR) => {}
+            Err(Errno::INTR) => {}
+            // (Of memory, or with too much under way: that passes.)
+            Err(Errno::NOBUFS | Errno::NOMEM | Errno::TOOMANYREFS) if short < 500 => {
+                short += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
             sent => return sent.map(|_| ()),
         }
     }

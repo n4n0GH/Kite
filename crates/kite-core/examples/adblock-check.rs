@@ -33,7 +33,7 @@ fn main() {
     if !blocker.load_cached() {
         let lists = kite_core::settings::defaults().remove("adblock.subscriptions").expect("the default lists");
         let lists: Vec<kite_core::adblock::Subscription> = serde_json::from_value(lists).expect("lists");
-        eprintln!("{} lines of filters", blocker.rebuild(&lists, "", false).expect("an engine"));
+        eprintln!("{} lines of filters", blocker.rebuild(|| (lists.clone(), String::new()), false).expect("an engine").0);
     }
     if a[2] == "time" {
         println!("loaded in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);

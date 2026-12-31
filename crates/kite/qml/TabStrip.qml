@@ -62,7 +62,7 @@ Rectangle {
         acceptedButtons: Qt.RightButton
         onTapped: barMenu.popup()
     }
-    TabBarMenu { id: barMenu; browser: stripRoot.browser; withTabActions: true }
+    TabBarMenu { id: barMenu; browser: stripRoot.browser; withTabActions: true; pane: stripRoot.newTabPane }
 
     // The wheel scrolls a crowded tab bar (and the vertical list); when
     // all tabs fit, it switches tabs. (A button-less MouseArea on top gets
@@ -260,7 +260,7 @@ Rectangle {
                 display: stripRoot.vertical && !stripRoot.collapsed ? QQC2.AbstractButton.TextBesideIcon : QQC2.AbstractButton.IconOnly
                 width: stripRoot.vertical ? strip.itemWidth : implicitWidth
                 height: stripRoot.vertical ? Kirigami.Units.gridUnit * 2 : strip.height
-                onClicked: stripRoot.browser.openTab(stripRoot.browser.app.newTabUrl(), {background: false, pane: stripRoot.newTabPane}).focusLocationBar()
+                onClicked: stripRoot.browser.newTab({pane: stripRoot.newTabPane})
                 QQC2.ToolTip.text: "New Tab (Ctrl+T)"
                 QQC2.ToolTip.visible: hovered && !stripRoot.vertical
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -279,7 +279,6 @@ Rectangle {
         }
 
         KiteToolButton {
-            id: tabListButton
             icon.name: "tab-duplicate"
             display: QQC2.AbstractButton.IconOnly
             text: "List and Search Tabs"

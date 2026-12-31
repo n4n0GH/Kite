@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import QtWebEngine
 import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "plaintext.js" as PlainText
@@ -84,8 +83,14 @@ QQC2.TextField {
     }
 
     function refreshBookmark() { bookmark = tab && tab.url ? JSON.parse(Browser.bookmarkForUrl(tab.url)) : null }
-    onTabChanged: refreshBookmark()
-    Connections { target: field.tab; ignoreUnknownSignals: true; function onUrlChanged() { field.refreshBookmark(); field.shieldAllowed = Browser.adblockAllowed(Browser.hostOf(field.tab.url)) } }
+    function refreshShield() { shieldAllowed = !!tab && Browser.adblockAllowed(Browser.hostOf(tab.url)) }
+    onTabChanged: {
+        refreshBookmark()
+        refreshShield()
+        // (What was being typed was for the tab before.)
+        if (editing) { editing = false; popup.close() }
+    }
+    Connections { target: field.tab; ignoreUnknownSignals: true; function onUrlChanged() { field.refreshBookmark(); field.refreshShield() } }
     Connections { target: Browser; function onBookmarksChanged() { field.refreshBookmark() } }
 
     // The page's site, and whether it has settings of its own (Site
@@ -125,10 +130,15 @@ QQC2.TextField {
         if (t === "") { popup.close(); return }
         completions = JSON.parse(Browser.complete(t, win.privateMode))
         suggestions = []
-        // (What is typed in a private window stays here.)
-        // (Nor an address for another program, like smb://server/share.)
-        if (!win.privateMode && !Browser.isExternalUrl(t)) Browser.requestSuggestions(t)
+        askForSuggestions.restart()
         popup.open()
+    }
+    // Once the typing pauses: each letter is a request to the search engine.
+    Timer {
+        id: askForSuggestions
+        interval: 100
+        // (What is typed in a private window stays here.)
+        onTriggered: if (field.editing && !field.win.privateMode) Browser.requestSuggestions(field.text.trim())
     }
     Connections {
         target: Browser
@@ -165,21 +175,25 @@ QQC2.TextField {
         if (tab) tab.focusPage()
     }
 
-    onAccepted: {
-        const r = selected >= 0 ? rows[selected] : null
-        if (r && r.url) go(r.url, "")
-        else if (r && r.type === "suggestion") go("? " + r.title, "")
-        else go(text, "")
+    // What Enter goes to: the row marked in the list, while that is open, else what is typed.
+    function chosen() {
+        const r = popup.opened && selected >= 0 ? rows[selected] : null
+        return r && r.url ? r.url : r && r.type === "suggestion" ? "? " + r.title : text
     }
+    onAccepted: go(chosen(), "")
+    // (While the list is open Escape is for it, not for the find bar's shortcut.)
+    Keys.onShortcutOverride: event => { if (event.key === Qt.Key_Escape && popup.visible) event.accepted = true }
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Down && popup.opened) { selected = Math.min(rows.length - 1, selected + 1); event.accepted = true }
         else if (event.key === Qt.Key_Up && popup.opened) { selected = Math.max(-1, selected - 1); event.accepted = true }
         else if (event.key === Qt.Key_Escape) { editing = false; popup.close(); if (tab) tab.focusPage(); event.accepted = true }
         else if (event.key === Qt.Key_V && event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier)) { pasteAndGo(); event.accepted = true }
-        else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.AltModifier)) { go(text, "tab"); event.accepted = true }
+        else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.AltModifier)) { go(chosen(), "tab"); event.accepted = true }
         else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
             // Ctrl+Enter: add www. and .com like Falkon
-            const t = text.trim(); if (!t.includes(".")) go("www." + t + ".com", ""); else go(t, ""); event.accepted = true
+            const t = chosen().trim()
+            go(t !== text.trim() || t.includes(".") ? t : "www." + t + ".com", "")
+            event.accepted = true
         }
     }
 
@@ -192,7 +206,7 @@ QQC2.TextField {
         flat: true
         icon.name: !field.tab ? "globe" : field.extName !== "" ? "kite-extension" : field.tab.isSecure ? "security-high" : field.tab.url.startsWith("http:") || field.tab.certPassedOver ? "security-low" : "globe"
         onClicked: siteInfo.open()
-        QQC2.ToolTip.text: field.extName !== "" ? PlainText.plain("Extension (" + field.extName + ")") : field.tab && field.tab.isSecure ? "Connection is secure" : "Connection is not secure"
+        QQC2.ToolTip.text: field.extName !== "" ? PlainText.tipText("Extension (" + field.extName + ")") : field.tab && field.tab.isSecure ? "Connection is secure" : "Connection is not secure"
         QQC2.ToolTip.visible: hovered
         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
     }
@@ -213,6 +227,12 @@ QQC2.TextField {
     }
 
     property bool shieldAllowed: false
+    // The content blocker is turned off, or on again, for the tab's site.
+    function allowHere(allow) {
+        Browser.adblockAllow(Browser.hostOf(tab.url), allow)
+        refreshShield()
+        tab.view.reload()
+    }
     RowLayout {
         id: trailing
         anchors { right: parent.right; verticalCenter: parent.verticalCenter; rightMargin: 2 }
@@ -228,7 +248,9 @@ QQC2.TextField {
                 icon.name: modelData.icon ? "" : "kite-extension"
                 picture: !!modelData.icon
                 onClicked: modelData.popup ? field.win.openPageActionPopup(modelData, this) : Extensions.actionClicked(modelData.ext, "pageAction", field.tab.tabId)
-                QQC2.ToolTip.text: modelData.title; QQC2.ToolTip.visible: hovered
+                // (Its title may be any text, a page's too: never markup.)
+                Accessible.name: modelData.title || ""
+                QQC2.ToolTip.text: PlainText.tipText(modelData.title || ""); QQC2.ToolTip.visible: hovered
             }
         }
         // Plugins' buttons (BrowserWindow.pluginLocationButtons).
@@ -246,7 +268,7 @@ QQC2.TextField {
                 iconTint: lit ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                 onClicked: modelData.run(pluginButton)
                 Accessible.name: label
-                QQC2.ToolTip.text: label; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                QQC2.ToolTip.text: PlainText.tipText(label); QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
         }
         // Reader view, for pages that look like articles (and to leave it).
@@ -338,7 +360,7 @@ QQC2.TextField {
             icon.name: "cards-block-symbolic"
             iconTint: field.shieldAllowed ? Kirigami.Theme.disabledTextColor : blockedHere > 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
             property int blockedHere: 0
-            function countBlocked() { blockedHere = field.tab ? Browser.adblockBlockedOn(Browser.hostOf(field.tab.url)) : 0 }
+            function countBlocked() { blockedHere = field.tab ? Browser.adblockBlockedOn(Browser.hostOf(field.tab.url), field.win.privateMode) : 0 }
             // (Requests are blocked as the page goes on loading, and long after.)
             Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: shieldButton.visible && field.win.active; onTriggered: shieldButton.countBlocked() }
             Connections { target: field; function onTabChanged() { shieldButton.countBlocked() } }
@@ -349,11 +371,11 @@ QQC2.TextField {
                 QQC2.MenuItem {
                     text: (shieldButton.blockedHere === 1 ? "1 request" : shieldButton.blockedHere + " requests") + " blocked on this site…"
                     icon.name: "view-list-details"
-                    onTriggered: field.win.app.showBlockedRequests(Browser.hostOf(field.tab.url))
+                    onTriggered: field.win.app.showBlockedRequests(Browser.hostOf(field.tab.url), field.win.privateMode)
                 }
                 QQC2.MenuItem {
                     text: field.shieldAllowed ? "Enable blocking on this site" : "Disable blocking on this site"
-                    onTriggered: { Browser.adblockAllow(Browser.hostOf(field.tab.url), !field.shieldAllowed); field.shieldAllowed = !field.shieldAllowed; field.tab.view.reload() }
+                    onTriggered: field.allowHere(!field.shieldAllowed)
                 }
                 QQC2.MenuItem { text: "Content Blocker Settings…"; onTriggered: field.win.app.showPreferences("adblock") }
             }
@@ -427,7 +449,9 @@ QQC2.TextField {
         width: field.width
         padding: 1
         focus: false
-        closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutsideParent
+        // (Escape is the field's, above. With CloseOnEscape Qt would keep all of the window's
+        // shortcuts, such as Ctrl+T, from working for as long as the list is there.)
+        closePolicy: QQC2.Popup.CloseOnPressOutsideParent
         contentItem: ListView {
             implicitHeight: Math.min(contentHeight, Kirigami.Units.gridUnit * 22)
             model: field.rows
@@ -490,7 +514,15 @@ QQC2.TextField {
         x: field.width - width
         y: field.height
         width: Kirigami.Units.gridUnit * 20
-        onOpened: { nameField.text = field.bookmark ? field.bookmark.title : ""; folders.model = JSON.parse(Browser.bookmarkFolders()); folders.currentIndex = Math.max(0, folders.model.findIndex(f => f.id === (field.bookmark ? field.bookmark.parent : ""))); nameField.forceActiveFocus() }
+        // The one it was opened for: the tab may go elsewhere meanwhile.
+        property var of: null
+        onOpened: {
+            of = field.bookmark
+            nameField.text = of ? of.title : ""
+            folders.model = JSON.parse(Browser.bookmarkFolders())
+            folders.currentIndex = Math.max(0, folders.model.findIndex(f => f.id === (of ? of.parent : "")))
+            nameField.forceActiveFocus()
+        }
         contentItem: ColumnLayout {
             Kirigami.Heading { level: 4; text: "Edit Bookmark" }
             Kirigami.FormLayout {
@@ -502,18 +534,20 @@ QQC2.TextField {
                     Layout.fillWidth: true
                     textRole: "title"
                     // ListView.view is null for rows the ComboBox creates to measure them.
-                    delegate: QQC2.ItemDelegate { required property var modelData; width: ListView.view ? ListView.view.width : implicitWidth; text: "    ".repeat(modelData.depth) + modelData.title }
+                    delegate: QQC2.ItemDelegate { required property var modelData; width: ListView.view ? ListView.view.width : implicitWidth; text: PlainText.plain("    ".repeat(modelData.depth) + modelData.title) }
                 }
             }
             RowLayout {
-                QQC2.Button { text: "Remove"; icon.name: "edit-delete"; onClicked: { Browser.removeBookmark(field.bookmark.id); bookmarkPopup.close() } }
+                QQC2.Button { text: "Remove"; icon.name: "edit-delete"; onClicked: { if (bookmarkPopup.of) Browser.removeBookmark(bookmarkPopup.of.id); bookmarkPopup.close() } }
                 Item { Layout.fillWidth: true }
                 QQC2.Button {
                     text: "Done"; icon.name: "dialog-ok"
                     onClicked: {
-                        Browser.updateBookmark(field.bookmark.id, JSON.stringify({title: nameField.text}))
-                        const f = folders.model[folders.currentIndex]
-                        if (f && f.id !== field.bookmark.parent) Browser.moveBookmark(field.bookmark.id, f.id, -1)
+                        const b = bookmarkPopup.of, f = folders.model[folders.currentIndex]
+                        if (b) {
+                            Browser.updateBookmark(b.id, JSON.stringify({title: nameField.text}))
+                            if (f && f.id !== b.parent) Browser.moveBookmark(b.id, f.id, -1)
+                        }
                         bookmarkPopup.close()
                     }
                 }
@@ -569,7 +603,7 @@ QQC2.TextField {
                 visible: Browser.contentBlocker(field.win.privateMode) === ""
                 text: "Block ads and trackers on this site"
                 checked: !field.shieldAllowed
-                onToggled: { Browser.adblockAllow(Browser.hostOf(field.tab.url), !checked); field.shieldAllowed = !checked; field.tab.view.reload() }
+                onToggled: field.allowHere(!checked)
             }
             Kirigami.Separator { Layout.fillWidth: true; visible: siteInfo.hasPermissions }
             Kirigami.Heading { level: 5; text: "Permissions"; visible: siteInfo.hasPermissions }
@@ -604,7 +638,7 @@ QQC2.TextField {
             Kirigami.Separator { Layout.fillWidth: true; visible: siteInfo.hasPermissions }
             QQC2.Button { text: "Clear zoom setting"; visible: siteInfo.site.zoom > 0; onClicked: { const h = Browser.hostOf(field.tab.url); Browser.setSiteSetting(h, "zoom", -1); field.win.app.siteSettingsChanged(h); siteInfo.close() } }
             // Keeps the site's custom CSS and JavaScript (written by the user).
-            QQC2.Button { text: "Clear site data and permissions…"; icon.name: "edit-clear-history"; onClicked: { const h = Browser.hostOf(field.tab.url); Browser.resetSiteSettings(h); field.win.app.forgetMidi(h); field.win.app.siteSettingsChanged(h); for (const p of field.tab.sitePermissions()) field.tab.setPermissionState(p, 0); siteInfo.close(); field.win.toast("Site settings cleared", "edit-clear-history") } }
+            QQC2.Button { text: "Clear site settings and permissions"; icon.name: "edit-clear-history"; onClicked: { const h = Browser.hostOf(field.tab.url); Browser.resetSiteSettings(h); field.win.app.forgetMidi(h); field.win.app.siteSettingsChanged(h); for (const p of field.tab.sitePermissions()) field.tab.setPermissionState(p, 0); siteInfo.close(); field.win.toast("Site settings cleared", "edit-clear-history") } }
         }
     }
 }

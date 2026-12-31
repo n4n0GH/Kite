@@ -10,7 +10,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// The games under way, by the screen that plays them (a tab's).
-static GAMES: Mutex<Option<HashMap<String, Machine>>> = Mutex::new(None);
+/// The number is higher the later a game was last played.
+static GAMES: Mutex<Option<HashMap<String, (u64, Machine)>>> = Mutex::new(None);
 /// More screens than this do not play at once: the oldest gives way.
 const MOST_GAMES: usize = 16;
 /// A private window's saved game: kept while Kite runs, and nowhere else.
@@ -73,7 +74,6 @@ pub fn info(kweb: bool) -> Value {
 }
 
 fn engine_line(kweb: bool) -> (String, String) {
-    #[cfg(feature = "kweb")]
     if kweb {
         let (servo, spidermonkey, _) = kweb::engine_versions();
         return (format!("kweb engine on Servo {servo}, SpiderMonkey {spidermonkey}"), servo.to_owned());
@@ -101,15 +101,17 @@ fn answer(machine: &mut Machine) -> Value {
 pub fn game(session: &str, line: &str, start: bool) -> Value {
     let mut games = GAMES.lock().unwrap_or_else(|e| e.into_inner());
     let games = games.get_or_insert_with(HashMap::new);
+    let now = games.values().map(|(played, _)| played + 1).max().unwrap_or(0);
     if start {
-        if let Some(machine) = games.get_mut(session) {
+        if let Some((played, machine)) = games.get_mut(session) {
             if machine.state() != State::Ended {
+                *played = now;
                 return answer(machine);
             }
         }
         if games.len() >= MOST_GAMES {
-            if let Some(first) = games.keys().next().cloned() {
-                games.remove(&first);
+            if let Some(oldest) = games.iter().min_by_key(|(_, (played, _))| played).map(|(session, _)| session.clone()) {
+                games.remove(&oldest);
             }
         }
         let storage: Box<dyn Storage + Send> = if app().private || session.starts_with("private") {
@@ -120,11 +122,12 @@ pub fn game(session: &str, line: &str, start: bool) -> Value {
         let mut machine = Machine::zork1(storage);
         machine.run();
         let said = answer(&mut machine);
-        games.insert(session.to_owned(), machine);
+        games.insert(session.to_owned(), (now, machine));
         return said;
     }
     match games.get_mut(session) {
-        Some(machine) => {
+        Some((played, machine)) => {
+            *played = now;
             machine.input(line);
             let said = answer(machine);
             if machine.state() == State::Ended {

@@ -54,20 +54,36 @@ const whenUsed = (() => {
 
   function scopeOf(pw) { return pw.form || pw.closest('[role=form], form, dialog') || document; }
 
-  function collect(pw) {
+  // Which of the passwords in a form is the one to log in with from now on, and which it
+  // takes the place of, if the form changes it. As in Firefox: by what the fields say they
+  // are, else by which two are the same (the new one and its repeat).
+  function passwordsIn(scope) {
+    const filled = inputsOf(scope).filter((i) => i.type.toLowerCase() === 'password' && i.value && !/one-time-code/.test(i.autocomplete || ''));
+    const said = (what) => filled.find((i) => (i.autocomplete || '').split(/\s+/).includes(what));
+    const [a, b, c] = filled;
+    const is = said('new-password');
+    if (is) return { now: is, was: said('current-password') || filled.find((i) => i.value !== is.value && filled.indexOf(i) < filled.indexOf(is)) };
+    if (filled.length < 2) return { now: a };
+    if (filled.length === 2) return a.value === b.value ? { now: a } : { now: b, was: a };
+    if (a.value === b.value) return { now: a, was: c.value !== a.value ? c : undefined };
+    if (b.value === c.value) return { now: b, was: a };
+    // (No telling which it is.)
+    return a.value === c.value ? { now: a, was: b } : {};
+  }
+
+  function collect(pw, was) {
     const inputs = inputsOf(scopeOf(pw));
     const user = findUsername(inputs, pw);
-    // New-password forms with a confirmation field: take the first new password.
     let data = '';
     for (const i of inputs) if (i.name) data += encodeURIComponent(i.name) + '=' + encodeURIComponent(i.value) + '&';
-    return { username: user ? user.value : '', password: pw.value, data };
+    return { username: user ? user.value : '', password: pw.value, was: was ? was.value : '', data };
   }
 
   let lastSent = '';
   function submitted(scope) {
-    const pw = inputsOf(scope).find((i) => i.type.toLowerCase() === 'password' && i.value);
-    if (!pw) return;
-    const d = collect(pw);
+    const { now, was } = passwordsIn(scope);
+    if (!now) return;
+    const d = collect(now, was);
     const key = d.username + '\u0000' + d.password;
     if (key === lastSent) return;
     lastSent = key;
@@ -347,6 +363,8 @@ const whenUsed = (() => {
         let v = values[k.kind];
         // Forms without a second address line get the whole street on line 1.
         if (k.kind === 'address-line1' && !kinds.has('address-line2') && values['street-address']) v = values['street-address'].replace(/\n/g, ', ');
+        // Those without a third get all that is after the first line on line 2.
+        if (k.kind === 'address-line2' && !kinds.has('address-line3') && values['street-address']) v = values['street-address'].split('\n').slice(1).join(', ');
         if (k.kind === 'street-address' && el.tagName !== 'TEXTAREA' && v) v = v.replace(/\n/g, ', ');
         // Phone fields that start with a country code picker.
         if (k.kind === 'tel' && el.maxLength > 0 && v && v.length > el.maxLength && values['tel-national']) v = values['tel-national'];
@@ -393,9 +411,10 @@ const whenUsed = (() => {
     if (!current) return '[]';
     const fields = fieldsOf(scopeOf(current));
     const second = fields.some((f) => f.k.kind === 'address-line2');
+    const third = fields.some((f) => f.k.kind === 'address-line3');
     const kinds = new Map(fields.map((f) => [f.el, f.k.kind]));
     const els = fields.map((f) => f.el).filter((el) => el === current || el.tagName === 'SELECT' || (!el.value && shown(el)));
-    return JSON.stringify(planned(els).map(({ el, ...f }) => ({ ...f, use: kinds.get(el), lines: el.tagName === 'TEXTAREA', max: el.maxLength > 0 ? el.maxLength : 0, second })));
+    return JSON.stringify(planned(els).map(({ el, ...f }) => ({ ...f, use: kinds.get(el), lines: el.tagName === 'TEXTAREA', max: el.maxLength > 0 ? el.maxLength : 0, second, third })));
   };
   globalThis.__kitePasswordPlan = () => {
     if (!isPassword(current)) return '[]';

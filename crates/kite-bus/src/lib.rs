@@ -47,6 +47,11 @@ pub async fn system() -> zbus::Result<Connection> {
     connect(Bus::System, |builder| builder).await
 }
 
+/// How long a service has for an answer, as with libdbus and Qt. (zbus itself waits for good.
+/// Where a person is asked first, `with` gives more, or [`within`] is used on a call that says
+/// no more than that it was heard.)
+const ANSWER_WAIT: Duration = Duration::from_secs(25);
+
 /// Connects. `with` says what the connection is to be like; it can be called twice.
 pub async fn connect(bus: Bus, with: impl Fn(Builder<'static>) -> Builder<'static>) -> zbus::Result<Connection> {
     if !IS_OLD.load(Ordering::Relaxed) {
@@ -54,7 +59,7 @@ pub async fn connect(bus: Bus, with: impl Fn(Builder<'static>) -> Builder<'stati
             Bus::Session => Builder::session(),
             Bus::System => Builder::system(),
         };
-        match with(plain).build().await {
+        match with(plain.method_timeout(ANSWER_WAIT)).build().await {
             // (It closes the connection in the middle of the greeting.)
             Err(Error::Handshake(_) | Error::InputOutput(_)) if is_proxied() => {}
             done => return done,
@@ -64,7 +69,7 @@ pub async fn connect(bus: Bus, with: impl Fn(Builder<'static>) -> Builder<'stati
         Bus::Session => Address::session(),
         Bus::System => Address::system(),
     }?;
-    let connection = with(Builder::socket(steps::Socket::to(&address)?)).build().await?;
+    let connection = with(Builder::socket(steps::Socket::to(&address)?).method_timeout(ANSWER_WAIT)).build().await?;
     if !IS_OLD.swap(true, Ordering::Relaxed) {
         log::info!("D-Bus: the Flatpak's bus proxy is an old one, and is spoken to as those need it");
     }

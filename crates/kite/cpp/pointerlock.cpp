@@ -92,6 +92,32 @@ const zwp_relative_pointer_v1_listener s_relativeListener = {relMotion};
 
 } // namespace
 
+// A window that is closed takes its surface along, and the compositor's word that the
+// pointer has left it may come later, or not at all.
+class PointerLock::SurfaceWatch : public QObject
+{
+public:
+    explicit SurfaceWatch(PointerLock *lock) : QObject(lock), m_lock(lock) { qApp->installEventFilter(this); }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Enter && watched->isWindowType()) {
+            m_over = watched;
+        } else if (event->type() == QEvent::PlatformSurface && watched == m_over
+                   && static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
+            m_over = nullptr;
+            m_lock->m_surface = nullptr;
+        }
+        return false;
+    }
+
+private:
+    PointerLock *m_lock;
+    // The window the pointer went into last. (Which surface is whose, Qt tells only its own.)
+    QObject *m_over = nullptr;
+};
+
 // The one the QML engine made (it's a singleton there).
 static PointerLock *s_instance = nullptr;
 
@@ -127,7 +153,13 @@ PointerLock::~PointerLock()
 
 QString PointerLock::setUp()
 {
-    if (m_setUp) return m_unavailable;
+    if (m_setUp) {
+        // (An unplugged mouse's pointer gets no more events, also when it is back.)
+        auto *wayland = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+        if (m_pointer && wayland && wayland->seat() && wayland->pointer() && wayland->pointer() != m_qtPointer)
+            takePointer(wayland->seat(), wayland->pointer());
+        return m_unavailable;
+    }
     if (!QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
         // (Not cached: nothing changes, but the message is cheap.)
         return QStringLiteral("Kite can lock the mouse pointer only in a Wayland session.");
@@ -160,9 +192,19 @@ QString PointerLock::setUp()
         m_unavailable = QStringLiteral("This desktop doesn't let apps lock the mouse pointer.");
         return m_unavailable;
     }
-    m_pointer = wl_seat_get_pointer(wayland->seat());
-    wl_pointer_add_listener(m_pointer, &s_pointerListener, this);
+    m_watch = new SurfaceWatch(this);
+    takePointer(wayland->seat(), wayland->pointer());
     return m_unavailable;
+}
+
+void PointerLock::takePointer(wl_seat *seat, wl_pointer *qtPointer)
+{
+    end(QString());
+    if (m_pointer) wl_pointer_destroy(m_pointer);
+    m_surface = nullptr;
+    m_qtPointer = qtPointer;
+    m_pointer = wl_seat_get_pointer(seat);
+    wl_pointer_add_listener(m_pointer, &s_pointerListener, this);
 }
 
 void PointerLock::global(wl_registry *registry, uint32_t name, const char *interface, uint32_t)

@@ -18,15 +18,22 @@ pub enum Outcome {
 enum Action {
     Block,
     Allow,
+    /// The page (or frame) itself, and all it loads.
+    AllowAll,
     Upgrade,
-    Redirect { url: Option<String>, ext_path: Option<String>, regex_sub: Option<String>, transform: Option<Value> },
+    Redirect {
+        url: Option<String>,
+        ext_path: Option<String>,
+        regex_sub: Option<String>,
+        transform: Option<Value>,
+    },
     SetHeaders(Vec<(String, String)>),
 }
 
 impl Action {
     fn rank(&self) -> u8 {
         match self {
-            Action::Allow => 0,
+            Action::Allow | Action::AllowAll => 0,
             Action::Block => 1,
             Action::Upgrade => 2,
             Action::Redirect { .. } => 3,
@@ -117,7 +124,8 @@ impl Rule {
         let a = v.get("action").ok_or("rule without action")?;
         let action = match a.get("type").and_then(Value::as_str) {
             Some("block") => Action::Block,
-            Some("allow") | Some("allowAllRequests") => Action::Allow,
+            Some("allow") => Action::Allow,
+            Some("allowAllRequests") => Action::AllowAll,
             Some("upgradeScheme") => Action::Upgrade,
             Some("redirect") => {
                 let r = a.get("redirect").ok_or("redirect without target")?;
@@ -216,10 +224,35 @@ impl Rule {
     }
 }
 
-/// Rough registrable domain (last two labels) for first/third-party checks.
-fn site(host: &str) -> String {
-    let parts: Vec<&str> = host.split('.').collect();
-    parts[parts.len().saturating_sub(2)..].join(".")
+/// The registrable domain, for first/third-party checks.
+fn site(host: &str) -> &str {
+    psl::domain_str(host).unwrap_or(host)
+}
+
+/// An address without some of its query's parts, and with others set (`queryTransform`).
+/// What stays, stays as it was written.
+fn with_query(url: &mut url::Url, how: &Value) {
+    let name = |part: &str| url::form_urlencoded::parse(part.as_bytes()).next().map(|(name, _)| name.into_owned()).unwrap_or_default();
+    let removed: Vec<&str> = how["removeParams"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let mut parts: Vec<String> = url.query().unwrap_or_default().split('&').filter(|p| !p.is_empty()).map(str::to_owned).collect();
+    parts.retain(|part| !removed.contains(&name(part).as_str()));
+    for param in how["addOrReplaceParams"].as_array().into_iter().flatten() {
+        let (Some(key), Some(value)) = (param["key"].as_str(), param["value"].as_str()) else { continue };
+        let set = url::form_urlencoded::Serializer::new(String::new()).append_pair(key, value).finish();
+        match parts.iter().position(|part| name(part) == key) {
+            Some(i) => {
+                parts[i] = set;
+                let mut at = 0;
+                parts.retain(|part| {
+                    at += 1;
+                    at <= i + 1 || name(part) != key
+                });
+            }
+            None if param["replaceOnly"] == true => {}
+            None => parts.push(set),
+        }
+    }
+    url.set_query(Some(parts.join("&").as_str()).filter(|q| !q.is_empty()));
 }
 
 pub struct Request<'a> {
@@ -228,6 +261,8 @@ pub struct Request<'a> {
     pub initiator_host: String,
     pub method: &'a str,
     pub resource_type: &'static str,
+    /// The page it is for and the frame of it that asks: what `allowAllRequests` goes by.
+    pub within: Vec<Request<'a>>,
 }
 
 impl<'a> Request<'a> {
@@ -238,7 +273,15 @@ impl<'a> Request<'a> {
             initiator_host: crate::util::host_of(initiator).to_lowercase(),
             method,
             resource_type: resource_type(qt_type),
+            within: vec![],
         }
+    }
+
+    pub fn on_page(mut self, page: &'a str) -> Self {
+        if self.resource_type != "main_frame" && !page.is_empty() {
+            self.within.push(Request::new(page, "", "GET", "mainFrame"));
+        }
+        self
     }
 }
 
@@ -249,6 +292,9 @@ pub struct RuleSet {
     pub static_rules: Vec<Rule>,
     pub dynamic_rules: Vec<Rule>,
     pub session_rules: Vec<Rule>,
+    /// The last two as the extension gave them.
+    pub dynamic_json: Vec<Value>,
+    pub session_json: Vec<Value>,
 }
 
 impl RuleSet {
@@ -261,14 +307,22 @@ impl RuleSet {
             .iter()
             .chain(&self.dynamic_rules)
             .chain(&self.session_rules)
-            .filter(|r| r.matches(req))
+            .filter(|r| r.matches(req) || (matches!(r.action, Action::AllowAll) && req.within.iter().any(|on| r.matches(on))))
             .max_by(|a, b| a.priority.cmp(&b.priority).then(b.action.rank().cmp(&a.action.rank())))
     }
 
     pub fn evaluate(&self, req: &Request) -> Outcome {
+        match self.outcome(req) {
+            // (Nowhere else than it goes already: the page would be sent round for ever.)
+            Outcome::Redirect(to) if to == req.url => Outcome::None,
+            outcome => outcome,
+        }
+    }
+
+    fn outcome(&self, req: &Request) -> Outcome {
         let Some(rule) = self.best(req) else { return Outcome::None };
         match &rule.action {
-            Action::Allow => Outcome::None,
+            Action::Allow | Action::AllowAll => Outcome::None,
             Action::Block => Outcome::Block,
             Action::Upgrade => {
                 if req.url.starts_with("http://") {
@@ -286,7 +340,8 @@ impl RuleSet {
                     return Outcome::Redirect(format!("{}{}", self.ext_base_url, p.trim_start_matches('/')));
                 }
                 if let (Some(sub), true, Some(re)) = (regex_sub, rule.regex_filter, &rule.url_re) {
-                    let js_style = sub.replace("\\0", "${0}");
+                    // ("$" is nothing special in theirs.)
+                    let js_style = sub.replace('$', "$$").replace("\\0", "${0}");
                     let js_style = (1..10).fold(js_style, |s, i| s.replace(&format!("\\{i}"), &format!("${{{i}}}")));
                     return Outcome::Redirect(re.replace(req.url, js_style.as_str()).into_owned());
                 }
@@ -303,6 +358,9 @@ impl RuleSet {
                         }
                         if let Some(q) = t.get("query").and_then(Value::as_str) {
                             u.set_query(Some(q.trim_start_matches('?')).filter(|q| !q.is_empty()));
+                        }
+                        if let Some(q) = t.get("queryTransform") {
+                            with_query(&mut u, q);
                         }
                         if let Some(f) = t.get("fragment").and_then(Value::as_str) {
                             u.set_fragment(Some(f.trim_start_matches('#')).filter(|f| !f.is_empty()));
@@ -371,5 +429,44 @@ mod tests {
         assert_eq!(ev("http://plain.test/a", "mainFrame"), Outcome::Redirect("https://plain.test/a".into()));
         assert_eq!(ev("https://old.test/p?q", "xhr"), Outcome::Redirect("https://new.test/p?q".into()));
         assert_eq!(combine([Outcome::Redirect("x".into()), Outcome::Block]), Outcome::Block);
+    }
+
+    #[test]
+    fn a_page_allowed_with_all_it_loads() {
+        let (rules, _) = parse_rules(&json!([
+            {"id": 1, "action": {"type": "block"}, "condition": {"urlFilter": "||ads.test^"}},
+            {"id": 2, "priority": 9, "action": {"type": "allowAllRequests"}, "condition": {"requestDomains": ["paused.test"], "resourceTypes": ["main_frame"]}}
+        ]));
+        let rs = RuleSet { static_rules: rules, ..Default::default() };
+        let ad = |page: &'static str| rs.evaluate(&Request::new("https://ads.test/a.js", page, "GET", "script").on_page(page));
+        assert_eq!(ad("https://www.paused.test/"), Outcome::None);
+        assert_eq!(ad("https://other.test/"), Outcome::Block);
+    }
+
+    #[test]
+    fn addresses_rewritten() {
+        let to = |redirect: Value, condition: Value, url: &str| {
+            let (rules, errs) = parse_rules(&json!([{"id": 1, "action": {"type": "redirect", "redirect": redirect}, "condition": condition}]));
+            assert!(errs.is_empty(), "{errs:?}");
+            RuleSet { static_rules: rules, ..Default::default() }.evaluate(&Request::new(url, "", "GET", "xhr"))
+        };
+        let clean = json!({"transform": {"queryTransform": {"removeParams": ["utm_source", "fb clid"]}}});
+        let all = json!({"urlFilter": "||a.test/"});
+        assert_eq!(to(clean.clone(), all.clone(), "https://a.test/?q=a%20b&utm_source=x&fb+clid=2&z"), Outcome::Redirect("https://a.test/?q=a%20b&z".into()));
+        assert_eq!(to(clean.clone(), all.clone(), "https://a.test/?utm_source=x"), Outcome::Redirect("https://a.test/".into()));
+        // Nothing to take away: nothing to send anywhere.
+        assert_eq!(to(clean, all.clone(), "https://a.test/?q=a%20b"), Outcome::None);
+        let set = json!({"transform": {"queryTransform": {"addOrReplaceParams": [{"key": "a", "value": "1&2"}, {"key": "b", "value": "3", "replaceOnly": true}, {"key": "c", "value": "4"}]}}});
+        assert_eq!(to(set, all, "https://a.test/?a=0&x&a=9"), Outcome::Redirect("https://a.test/?a=1%262&x&c=4".into()));
+        let price = json!({"regexSubstitution": "https://b.test/?cost=$1&of=\\1"});
+        assert_eq!(
+            to(price, json!({"regexFilter": "^https://a\\.test/(.*)$"}), "https://a.test/it"),
+            Outcome::Redirect("https://b.test/?cost=$1&of=it".into())
+        );
+    }
+
+    #[test]
+    fn sites_by_the_public_list() {
+        assert_eq!((site("www.a.co.uk"), site("b.co.uk"), site("a.test"), site("localhost")), ("a.co.uk", "b.co.uk", "a.test", "localhost"));
     }
 }

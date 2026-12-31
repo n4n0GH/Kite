@@ -37,6 +37,9 @@ pub struct Given {
 
 /// (As HTML has it: <https://html.spec.whatwg.org/multipage/#dom-td-colspan>.)
 const MOST: u32 = 1000;
+/// And of all the places in a table, after which a cell has one: a few cells could else be so
+/// large, each of them, that no memory has room for it.
+const MOST_PLACES: usize = 1_000_000;
 
 impl Grid {
     /// Of the rows with their cells.
@@ -54,6 +57,8 @@ impl Grid {
                 // (0: to the end of the table.)
                 let left = grid.rows - row;
                 let rows = if given.rows == 0 { left } else { given.rows.min(left) };
+                let is_too_much = grid.at.len() + rows as usize * columns as usize > MOST_PLACES;
+                let (rows, columns) = if is_too_much { (1, 1) } else { (rows, columns) };
                 for r in row..row + rows {
                     for c in column..column + columns {
                         grid.at.entry((r, c)).or_insert(grid.cells.len());
@@ -134,6 +139,13 @@ mod tests {
         assert_eq!(grid.row_headers(grid.cell(5).unwrap()), [4]);
         assert_eq!(grid.row_headers(grid.cell(9).unwrap()), []);
         assert_eq!(grid.index(10), Some(9));
+    }
+
+    #[test]
+    fn nor_with_many_cells() {
+        let rows: Vec<Vec<Given>> = (1..=3000).map(|id| vec![cell(id, 0, 1000)]).collect();
+        let grid = Grid::new(&rows);
+        assert!(grid.at.len() <= MOST_PLACES + rows.len() && grid.cells.len() == 3000);
     }
 
     #[test]

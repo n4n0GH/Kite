@@ -93,6 +93,9 @@ pub struct Desk {
     /// (Taken out when it is closed: it holds the connection's way of waking.)
     connection: Mutex<Option<Connection>>,
     outs: Mutex<Vec<Packer>>,
+    /// The times that streams were at which nothing goes out on now, and when that was: they go
+    /// on from there, as their packets' numbers do.
+    rested: Mutex<HashMap<(u32, String, String), (u32, Instant)>>,
     ins: Mutex<HashMap<String, Incoming>>,
     estimate: AtomicU64,
     patience: Arc<Patience>,
@@ -101,6 +104,8 @@ pub struct Desk {
 }
 
 const SOUND_TAKES: u64 = 64_000;
+/// Opus, where a page doesn't say how much it may be.
+const OPUS_TAKES: i32 = 48_000;
 /// Until it is known what the line can do.
 const FIRST_GUESS: u64 = 500_000;
 
@@ -109,6 +114,7 @@ impl Desk {
         Self {
             connection: Mutex::default(),
             outs: Mutex::default(),
+            rested: Mutex::default(),
             ins: Mutex::default(),
             estimate: AtomicU64::new(FIRST_GUESS),
             patience: Arc::default(),
@@ -135,12 +141,15 @@ impl Desk {
                 continue;
             }
             // (The same stream goes on with another track: its time does, too.)
-            let after = old.iter().find(|p| p.is_for(&out)).map_or(0, |p| p.next_time());
+            let since = |(time, at): &(u32, Instant)| time.wrapping_add((at.elapsed().as_millis() * out.codec.clock as u128 / 1000) as u32);
+            let rested = || lock(&self.rested).get(&(out.id, out.mid.clone(), out.encoding.rid.clone())).map(since);
+            let after = old.iter().find(|p| p.is_for(&out)).map(|p| p.next_time()).or_else(rested).unwrap_or(0);
             match Packer::new(&out, &track, connection.clone(), after) {
                 Ok(packer) => new.push(packer),
                 Err(e) => log::warn!("{} can't be sent as {}: {e}", track.settings().label, out.codec.name),
             }
         }
+        lock(&self.rested).extend(old.iter().map(|p| ((p.id, p.mid.clone(), p.rid.clone()), (p.next_time(), Instant::now()))));
         *lock(&self.outs) = new;
         drop(old);
         self.share_out();
@@ -161,7 +170,7 @@ impl Desk {
     /// Divides what the line can do among those that send.
     fn share_out(&self) {
         let outs = lock(&self.outs);
-        let sound = outs.iter().filter(|p| p.codec.kind == Kind::Audio).count() as u64 * SOUND_TAKES;
+        let sound: u64 = outs.iter().filter(|p| p.codec.kind == Kind::Audio).map(|p| SOUND_TAKES.max(p.most.load(Ordering::Relaxed))).sum();
         let mut left = self.estimate.load(Ordering::Relaxed).saturating_sub(sound);
         let mut pictures: Vec<&Packer> = outs.iter().filter(|p| p.codec.kind == Kind::Video).collect();
         let wish: u64 = pictures.iter().map(|p| p.limit()).sum();
@@ -496,7 +505,7 @@ impl Packer {
             match codec.name {
                 "opus" => build(
                     gst::ElementFactory::make("opusenc")
-                        .property("bitrate", 48_000i32)
+                        .property("bitrate", OPUS_TAKES)
                         .property("inband-fec", true)
                         .property("packet-loss-percentage", 10i32)
                         .property_from_str("frame-size", "20")
@@ -509,8 +518,8 @@ impl Packer {
         } else {
             let queue = gst::ElementFactory::make("queue").property("max-size-buffers", 2u32).property("max-size-bytes", 0u32).property("max-size-time", 0u64);
             chain.push(build(queue.property_from_str("leaky", "downstream"))?);
-            let most = encoding.max_framerate.unwrap_or(30.).clamp(1., 60.) as i32;
-            chain.push(build(gst::ElementFactory::make("videorate").property("drop-only", true).property("max-rate", most))?);
+            let rate = gst::ElementFactory::make("videorate").name("rate").property("drop-only", true);
+            chain.push(build(rate.property("max-rate", most_pictures(encoding)))?);
             chain.push(make("videoconvert")?);
             let scaler = make("videoscale")?;
             let filter = make("capsfilter")?;
@@ -524,7 +533,7 @@ impl Packer {
         };
         chain.push(encoder.clone());
         if codec.name == "H264" {
-            chain.push(build(gst::ElementFactory::make("capsfilter").property("caps", h264_caps(&codec)))?);
+            chain.push(build(gst::ElementFactory::make("capsfilter").property("caps", h264_caps()))?);
             chain.push(build(gst::ElementFactory::make("h264parse").property("config-interval", -1i32))?);
         }
         let sink = AppSink::builder().sync(false).max_buffers(0).build();
@@ -685,6 +694,18 @@ impl Packer {
 
     fn set_limits(&self, encoding: &Encoding) {
         self.most.store(encoding.max_bitrate.unwrap_or(0) as u64, Ordering::Relaxed);
+        if self.codec.name == "opus" {
+            let bits = encoding.max_bitrate.map_or(OPUS_TAKES, |most| most.clamp(6_000, 256_000) as i32);
+            if self.encoder.property::<i32>("bitrate") != bits {
+                self.encoder.set_property("bitrate", bits);
+            }
+        }
+        if let Some(rate) = self.pipeline.by_name("rate") {
+            let most = most_pictures(encoding);
+            if rate.property::<i32>("max-rate") != most {
+                rate.set_property("max-rate", most);
+            }
+        }
         let smaller = (encoding.smaller_by.max(1.) * 100.) as u32;
         if self.smaller.swap(smaller, Ordering::Relaxed) != smaller {
             // (The next picture is to be of another size.)
@@ -836,7 +857,12 @@ fn video_encoder(codec: &Codec) -> Result<gst::Element, String> {
     }
 }
 
-fn h264_caps(_: &Codec) -> gst::Caps {
+/// How many pictures a second go out at most.
+fn most_pictures(encoding: &Encoding) -> i32 {
+    encoding.max_framerate.unwrap_or(30.).clamp(1., 60.) as i32
+}
+
+fn h264_caps() -> gst::Caps {
     gst::Caps::builder("video/x-h264").field("profile", "constrained-baseline").field("stream-format", "byte-stream").build()
 }
 
@@ -1075,7 +1101,11 @@ impl Patience {
             }
             let mut late: Vec<u32> = list.iter().map(|(_, late)| *late).collect();
             let at = (late.len() / 20).max(but);
-            (at < late.len()).then(|| *late.select_nth_unstable_by(at, |a, b| b.cmp(a)).1).unwrap_or(0)
+            if at < late.len() {
+                *late.select_nth_unstable_by(at, |a, b| b.cmp(a)).1
+            } else {
+                0
+            }
         };
         // (In steps, up at once, and down by one a second: each change is a small jump in what is seen.)
         let wait = (worst(missed, 0).max(worst(all, 4)) * 5 / 4 + 10).next_multiple_of(40).clamp(*PATIENCE.start(), *PATIENCE.end());

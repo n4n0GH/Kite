@@ -129,8 +129,7 @@ pub fn share(wish: &Wish) -> Result<Track, Trouble> {
         .map_err(unreadable)?;
     let label = if surface == "window" { "Window" } else { "Screen" };
     let device = Device { kind: Kind::Camera, id: format!("screen {id}"), label: label.into(), is_default: false };
-    let mode = modes::Mode::any(wish)?;
-    Source::open_made(Kind::Camera, wish, (device, vec![source], mode), Some((surface.into(), Box::new(end)))).map(Track::of)
+    Source::open_made(Kind::Camera, wish, (device, vec![source], modes::Mode::of_screen(wish)), Some((surface.into(), Box::new(end)))).map(Track::of)
 }
 
 /// A made-up screen, for tests.
@@ -145,7 +144,6 @@ fn made_up(test: &str, wish: &Wish) -> Result<Track, Trouble> {
     let id = format!("screen made-up {}", NEXT.fetch_add(1, Ordering::Relaxed));
     let label = if surface == "window" { "Window" } else { "Screen" };
     let device = Device { kind: Kind::Camera, id, label: label.into(), is_default: false };
-    let mode = modes::Mode::any(wish)?;
     let ended: Box<dyn FnOnce() + Send> = Box::new(|| {});
-    Source::open_made(Kind::Camera, wish, (device, vec![source, filter], mode), Some((surface.into(), ended))).map(Track::of)
+    Source::open_made(Kind::Camera, wish, (device, vec![source, filter], modes::Mode::of_screen(wish)), Some((surface.into(), ended))).map(Track::of)
 }

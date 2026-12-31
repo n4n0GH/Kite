@@ -196,6 +196,13 @@ const KNOWN_SCHEMES: &[&str] = &[
     "blob",
 ];
 
+/// Other programs' schemes with nothing like "//" after them.
+const WITHOUT_SLASHES: &[&str] = &["magnet", "tel", "sms", "sip", "sips", "geo", "xmpp", "matrix", "callto", "bitcoin", "ethereum", "openpgp4fpr"];
+
+fn rest_of(text: &str, after: char) -> &str {
+    text.split_once(after).map_or("", |(_, rest)| rest)
+}
+
 fn looks_like_host(s: &str) -> bool {
     let host = s.split(['/', '?', '#']).next().unwrap_or("");
     let host_no_port = match host.rsplit_once(':') {
@@ -319,7 +326,9 @@ pub fn load_action(
     // Explicit scheme.
     if let Some((scheme, _)) = text.split_once(':') {
         let s = scheme.to_ascii_lowercase();
-        if KNOWN_SCHEMES.contains(&s.as_str()) && !has_space {
+        // (Files and pages may have spaces in their names: written as %20 then.)
+        let on_the_web_or_a_file = matches!(s.as_str(), "http" | "https" | "file") && rest_of(text, ':').starts_with("//");
+        if KNOWN_SCHEMES.contains(&s.as_str()) && (!has_space || on_the_web_or_a_file) {
             if let Ok(u) = url::Url::parse(text) {
                 return LoadAction::Url(u.to_string());
             }
@@ -327,9 +336,10 @@ pub fn load_action(
         }
     }
     // Another program's kind of address: never a search, which would send it
-    // (with names of machines on the network) to the search engine. "://"
-    // because "note: hello" or "localhost:8080" are not such addresses.
-    if text.contains("://") && is_external_url(text) {
+    // (with names of machines on the network) to the search engine. "://", or a scheme
+    // known to do without: "note:hello" and "localhost:8080" are not such addresses.
+    if is_external_url(text) && (text.contains("://") || text.split_once(':').is_some_and(|(s, _)| WITHOUT_SLASHES.contains(&s.to_ascii_lowercase().as_str())))
+    {
         return LoadAction::Url(text.to_owned());
     }
     // Local paths.
@@ -570,6 +580,15 @@ mod tests {
         assert_eq!(act("localhost:8080/x"), LoadAction::Url("http://localhost:8080/x".into()));
         assert!(matches!(act("note: hello"), LoadAction::Search { .. }));
         assert!(matches!(act("how does smb:// work"), LoadAction::Search { .. }));
+        // Nor what has no "//", or spaces in it.
+        for other in ["magnet:?xt=urn:btih:abc", "tel:+4930123456", "SMS:123"] {
+            assert_eq!(act(other), LoadAction::Url(other.into()));
+        }
+        assert_eq!(act("file:///home/me/My File.pdf"), LoadAction::Url("file:///home/me/My%20File.pdf".into()));
+        assert_eq!(act("https://nas.local/My Photos/"), LoadAction::Url("https://nas.local/My%20Photos/".into()));
+        for words in ["tel: what is it", "file: not found", "note:hello", "https: or http"] {
+            assert!(matches!(act(words), LoadAction::Search { .. }), "{words}");
+        }
     }
     #[test]
     fn suggestions() {

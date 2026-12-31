@@ -162,8 +162,10 @@ gives the same frames byte for byte as GStreamer's; players pick the copy alone.
 ## What is left
 
 - A source buffer cannot change to another type (`changeType()`): the library refuses.
-- After `endOfStream()` the library has ended its append pipelines; whether a later
-  append (a page seeking back and filling a gap) is taken has not been tried.
+- A stretch that is appended again, in another quality say, stays there twice: the standard has
+  the new frames take the place of those they cover, and of what is decoded from them. Both are
+  fed to the decoder, by their decoding times. A page that calls `remove()` first, as most
+  players do, is not concerned.
 - A frame that does not say how long it is is taken to last a sixtieth of a second.
 - While more may come, playback stops short of the end of what there is by what the decoder
   keeps back (H.264 0.13 to 0.23 s, VP9 and AV1 nothing) and 0.15 s; Firefox has its decoder

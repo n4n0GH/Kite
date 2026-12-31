@@ -272,14 +272,21 @@ pub struct Negotiator {
     last_offer: String,
     last_answer: String,
     before: Option<Before>,
+    /// This side's secret of the last round that was agreed on.
+    agreed_own: Option<Secret>,
     candidates: Vec<(String, String)>,
     complete: Vec<String>,
 }
 
 const LOCAL: usize = 0;
 const REMOTE: usize = 1;
-/// What a message through a data channel may hold.
-pub const LARGEST_MESSAGE: u32 = 1_073_741_823;
+/// What a message through a data channel may hold that comes here, as Firefox says it.
+const LARGEST_SAID: u32 = 0x3fff_ffff;
+/// And what one may truly hold: it is put together whole, in memory, before a page has it. A
+/// longer one ends the connection. (Chromium sends 256 KiB at most.)
+pub const LARGEST_MESSAGE: u32 = 64 << 20;
+/// And one that goes: as much as is taken at once for the line.
+pub const LARGEST_SENT: u32 = 1 << 20;
 const DATA: &str = "application";
 
 /// Header extensions of one and of two bytes may be in the same stream.
@@ -363,6 +370,7 @@ impl Negotiator {
             last_offer: String::new(),
             last_answer: String::new(),
             before: None,
+            agreed_own: None,
             candidates: Vec::new(),
             complete: Vec::new(),
         }
@@ -517,7 +525,7 @@ impl Negotiator {
         a.push("mid", mid);
         a.push("setup", setup);
         a.push("sctp-port", "5000");
-        a.push("max-message-size", LARGEST_MESSAGE.to_string());
+        a.push("max-message-size", LARGEST_SAID.to_string());
         Section { kind: DATA.into(), port: 9, protocol: "UDP/DTLS/SCTP".into(), formats: vec!["webrtc-datachannel".into()], attributes: a }
     }
 
@@ -755,6 +763,7 @@ impl Negotiator {
             (Some(offer), Signaling::RemoteOffer | Signaling::LocalProvisional) => offer.description.clone(),
             _ => return Err(Trouble::State("There is no offer to answer".into())),
         };
+        self.choose_own_for_answer();
         let mut description = self.head(offer.attributes.has(MIXED));
         for (at, theirs) in offer.sections.iter().enumerate() {
             let mid = self.slots.get(at).map(|s| s.mid.clone()).unwrap_or_default();
@@ -777,6 +786,17 @@ impl Negotiator {
         }
         self.last_answer = self.finish(description);
         Ok(self.last_answer.clone())
+    }
+
+    /// The own secret changes with an answer if the other side's has, which starts the search for
+    /// a way over, and only then: one that was made for an offer that never was set is none.
+    fn choose_own_for_answer(&mut self) {
+        let (Some(offer), Some(known), Some(agreed)) = (&self.pending[REMOTE], &self.current[REMOTE], self.agreed_own.clone()) else { return };
+        if offer.secret == known.secret {
+            self.own = agreed;
+        } else if self.own.name == agreed.name {
+            self.own = Secret::new();
+        }
     }
 
     /// (None: there is nothing that both sides know.)
@@ -1111,8 +1131,8 @@ impl Negotiator {
             if own.kind == DATA {
                 let largest = match other.attributes.get("max-message-size").and_then(|v| v.parse::<u64>().ok()) {
                     None => 65536,
-                    Some(0) => u32::MAX,
-                    Some(n) => n.min(u32::MAX as u64) as u32,
+                    Some(0) => LARGEST_SENT,
+                    Some(n) => n.min(LARGEST_SENT as u64) as u32,
                 };
                 lines.push(if refused || apart { Line::Nothing { mid, kind: DATA.into() } } else { Line::Data { mid, largest } });
                 continue;
@@ -1246,6 +1266,7 @@ impl Negotiator {
             self.current[1 - side] = offer;
             self.pending = [None, None];
             self.before = None;
+            self.agreed_own = Some(self.own.clone());
             self.state = Signaling::Stable;
             self.version += 1;
             self.restart = false;

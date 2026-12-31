@@ -86,7 +86,8 @@ impl Encryption {
         let count = info.get::<u32>("subsample_count").unwrap_or(0) as usize;
         let mut subsamples = Vec::with_capacity(count);
         if count > 0 {
-            let entries = bytes("subsamples").unwrap_or_default();
+            // (Without them it isn't known what is encrypted.)
+            let entries = bytes("subsamples").filter(|entries| entries.len() >= count * 6).ok_or(())?;
             for entry in entries.chunks_exact(6).take(count) {
                 subsamples.push((u16::from_be_bytes([entry[0], entry[1]]) as u32, u32::from_be_bytes([entry[2], entry[3], entry[4], entry[5]])));
             }

@@ -10,7 +10,7 @@
 use crate::state::app;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use kite_core::passwords::{create_host, Backend, Decision, Entry, PasswordStore};
+use kite_core::passwords::{create_host, typed_site, Backend, Decision, Entry, PasswordStore};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -92,10 +92,10 @@ pub mod qobject {
         #[qinvokable]
         fn add(self: Pin<&mut Passwords>, json: &QString) -> QString;
         #[qinvokable]
-        fn remove(self: Pin<&mut Passwords>, id: i32);
+        fn remove(self: Pin<&mut Passwords>, id: i32) -> QString;
         #[qinvokable]
         #[cxx_name = "removeAll"]
-        fn remove_all(self: Pin<&mut Passwords>);
+        fn remove_all(self: Pin<&mut Passwords>) -> QString;
         #[qinvokable]
         fn exceptions(self: &Passwords) -> QString;
         #[qinvokable]
@@ -204,13 +204,13 @@ fn backend_name(b: Backend) -> &'static str {
 fn open_wallet_then(thread: cxx_qt::CxxQtThread<qobject::Passwords>, then: impl FnOnce(Pin<&mut qobject::Passwords>, Result<(), String>) + Send + 'static) {
     std::thread::spawn(move || {
         log::info!("opening KDE Wallet");
-        let r = kite_core::kwallet::KWallet::open(0);
+        let r = kite_core::kwallet::KWallet::open(0).and_then(|kw| kw.entries().map(|entries| (kw, entries)));
         match &r {
             Ok(_) => log::info!("KDE Wallet opened"),
             Err(e) => log::warn!("KDE Wallet could not be opened: {e}"),
         }
         let _ = thread.queue(move |mut o| {
-            let res = r.map_err(|e| e.to_string()).and_then(|kw| with_store(|s, _| s.attach_wallet(kw)).map_err(|e| e.to_string()));
+            let res = r.map_err(|e| e.to_string()).map(|(kw, entries)| with_store(|s, _| s.attach_wallet(kw, entries)));
             o.as_mut().set_wallet_opening(false);
             then(o, res);
         });
@@ -333,7 +333,12 @@ impl qobject::Passwords {
         }
         let v: Value = serde_json::from_str(&json.to_string()).unwrap_or(Value::Null);
         let (username, password, data) = (v["username"].as_str().unwrap_or(""), v["password"].as_str().unwrap_or(""), v["data"].as_str().unwrap_or(""));
-        let (decision, locked) = match with_store(|s, db| s.decide(db, &url, username, password, data).map(|d| (d, s.is_locked(db)))) {
+        let was = v["was"].as_str().unwrap_or("");
+        let decided = with_store(|s, db| {
+            let of_the_old = if username.is_empty() { s.whose(db, &url, was) } else { None };
+            s.decide(db, &url, of_the_old.as_deref().unwrap_or(username), password, data).map(|d| (d, s.is_locked(db)))
+        });
+        let (decision, locked) = match decided {
             Ok(x) => x,
             Err(e) => {
                 log::warn!("password decision failed: {e}");
@@ -370,10 +375,11 @@ impl qobject::Passwords {
         };
         let r = match choice.to_string().as_str() {
             "save" => with_store(|s, db| {
-                // decide() could not compare entries while locked: redo it now.
+                // Decided anew: decide() could not compare entries while locked, and a
+                // wallet opened again since then has other numbers for them.
                 let d = match &d {
-                    Decision::Save(e) => s.decide(db, &format!("https://{}/", e.host), &e.username, &e.password, &e.data)?,
-                    other => other.clone(),
+                    Decision::Save(e) | Decision::Update(e) => s.decide(db, &format!("https://{}/", e.host), &e.username, &e.password, &e.data)?,
+                    Decision::Nothing => Decision::Nothing,
                 };
                 s.apply(db, &d)
             }),
@@ -415,19 +421,7 @@ impl qobject::Passwords {
     }
 
     fn http_auth(&self, url: &QString) -> QString {
-        let url = url.to_string();
-        // Over http, what is typed into this dialog crosses the network as it is, to
-        // whoever answers for that name there. So only a login that was saved from this
-        // dialog (one without a form's fields) is offered then, never the one for the
-        // site's form, which was typed over https.
-        let plain_http = !url.starts_with("https://");
-        let e = with_store(|s, db| {
-            if s.is_locked(db) {
-                None
-            } else {
-                s.entries_for(db, &url).ok().and_then(|v| v.into_iter().find(|e| !plain_http || e.data.is_empty()))
-            }
-        });
+        let e = with_store(|s, db| if s.is_locked(db) { None } else { s.for_dialog(db, &url.to_string()).ok().flatten() });
         match e {
             Some(e) => js(&json!({"username": e.username, "password": e.password})),
             None => q("null"),
@@ -439,11 +433,7 @@ impl qobject::Passwords {
         if private_mode || a.private {
             return;
         }
-        let url = url.to_string();
-        let r = with_store(|s, db| {
-            let d = s.decide(db, &url, &username.to_string(), &password.to_string(), "")?;
-            s.apply(db, &d)
-        });
+        let r = with_store(|s, db| s.save_from_dialog(db, &url.to_string(), &username.to_string(), &password.to_string()));
         if let Err(e) = r {
             log::warn!("saving HTTP credentials failed: {e}");
         }
@@ -458,30 +448,16 @@ impl qobject::Passwords {
 
     fn update(mut self: Pin<&mut Self>, json: &QString) -> QString {
         let v: Value = serde_json::from_str(&json.to_string()).unwrap_or(Value::Null);
-        let r = with_store(|s, db| {
-            let mut e = s.all(db)?.into_iter().find(|e| Some(e.id) == v["id"].as_i64()).ok_or_else(|| anyhow::anyhow!("entry not found"))?;
-            if let Some(h) = v["host"].as_str() {
-                e.host = h.trim().to_owned();
-            }
-            if let Some(u) = v["username"].as_str() {
-                e.username = u.to_owned();
-            }
-            if let Some(p) = v["password"].as_str() {
-                e.password = p.to_owned();
-            }
-            s.update(db, &e)
-        });
+        let r = with_store(|s, db| s.edit(db, v["id"].as_i64().unwrap_or(-1), v["host"].as_str(), v["username"].as_str(), v["password"].as_str()));
         self.as_mut().changed();
         q(r.err().map(|e| e.to_string()).unwrap_or_default())
     }
 
     fn add(mut self: Pin<&mut Self>, json: &QString) -> QString {
         let v: Value = serde_json::from_str(&json.to_string()).unwrap_or(Value::Null);
-        let site = v["host"].as_str().unwrap_or("").trim().to_owned();
-        let host = if site.contains("://") { create_host(&site) } else { site };
-        if host.is_empty() || v["password"].as_str().unwrap_or("").is_empty() {
+        let Some(host) = typed_site(v["host"].as_str().unwrap_or("")).filter(|_| !v["password"].as_str().unwrap_or("").is_empty()) else {
             return q("Site and password are required");
-        }
+        };
         let e =
             Entry { host, username: v["username"].as_str().unwrap_or("").into(), password: v["password"].as_str().unwrap_or("").into(), ..Default::default() };
         let r = with_store(|s, db| s.add(db, &e));
@@ -489,14 +465,16 @@ impl qobject::Passwords {
         q(r.err().map(|e| e.to_string()).unwrap_or_default())
     }
 
-    fn remove(mut self: Pin<&mut Self>, id: i32) {
-        let _ = with_store(|s, db| s.remove(db, id as i64));
+    fn remove(mut self: Pin<&mut Self>, id: i32) -> QString {
+        let r = with_store(|s, db| s.remove(db, id as i64));
         self.as_mut().changed();
+        q(r.err().map(|e| format!("The login couldn't be removed: {e}")).unwrap_or_default())
     }
 
-    fn remove_all(mut self: Pin<&mut Self>) {
-        let _ = with_store(|s, db| s.remove_all(db));
+    fn remove_all(mut self: Pin<&mut Self>) -> QString {
+        let r = with_store(|s, db| s.remove_all(db));
         self.as_mut().changed();
+        q(r.err().map(|e| format!("Not all logins could be removed: {e}")).unwrap_or_default())
     }
 
     fn exceptions(&self) -> QString {
@@ -509,9 +487,9 @@ impl qobject::Passwords {
     }
 
     fn import_file(mut self: Pin<&mut Self>, path: &QString) -> QString {
-        let p = path.to_string();
-        let p = p.strip_prefix("file://").unwrap_or(&p).to_owned();
-        let r = std::fs::read_to_string(&p).map_err(anyhow::Error::from).and_then(|text| with_store(|s, db| s.import(db, &text)));
+        let r = std::fs::read_to_string(kite_core::util::local_path(&path.to_string()))
+            .map_err(anyhow::Error::from)
+            .and_then(|text| with_store(|s, db| s.import(db, &text)));
         self.as_mut().changed();
         match r {
             Ok((a, u)) => q(format!("Imported {a} new and {u} updated logins")),
@@ -521,16 +499,15 @@ impl qobject::Passwords {
 
     /// Export to `.csv` (Firefox/Chrome compatible) or `.xml` (Falkon).
     fn export_file(&self, path: &QString) -> QString {
-        let p = path.to_string();
-        let p = p.strip_prefix("file://").unwrap_or(&p).to_owned();
-        let r = with_store(|s, db| if p.ends_with(".xml") { s.export_falkon_xml(db) } else { s.export_csv(db) }).and_then(|text| {
+        let p = kite_core::util::local_path(&path.to_string());
+        let r = with_store(|s, db| if p.extension().is_some_and(|e| e == "xml") { s.export_falkon_xml(db) } else { s.export_csv(db) }).and_then(|text| {
             // The file contains passwords in clear text: owner-only permissions, also
             // when it replaces a file others could read.
-            kite_core::util::write_private(std::path::Path::new(&p), text.as_bytes())?;
+            kite_core::util::write_private(&p, text.as_bytes())?;
             Ok(())
         });
         match r {
-            Ok(_) => q(format!("Passwords exported to {p}")),
+            Ok(_) => q(format!("Passwords exported to {}", p.display())),
             Err(e) => q(format!("Export failed: {e}")),
         }
     }

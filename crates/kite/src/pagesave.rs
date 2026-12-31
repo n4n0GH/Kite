@@ -63,12 +63,21 @@ pub(crate) fn start(page_json: &str, path: &str, format: i32, user_agent: String
     jobs().insert(id, job.clone());
     let path = PathBuf::from(path);
     let _ = std::thread::Builder::new().name("PageSave".into()).spawn(move || {
-        let result = save(&job, &page, &path, format, &user_agent);
-        match result {
+        // (Over however it ends: what waits for it has nothing else to go by.)
+        struct Over<'a>(&'a Job);
+        impl Drop for Over<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    *self.0.error.lock().unwrap_or_else(|e| e.into_inner()) = "Kite made a mistake while saving it".into();
+                }
+                self.0.done.store(true, Ordering::Release);
+            }
+        }
+        let _over = Over(&job);
+        match save(&job, &page, &path, format, &user_agent) {
             Ok(()) => job.ok.store(true, Ordering::Release),
             Err(error) => *job.error.lock().unwrap_or_else(|e| e.into_inner()) = error,
         }
-        job.done.store(true, Ordering::Release);
     });
     id
 }
@@ -106,6 +115,23 @@ struct Fetched {
     mime: String,
 }
 
+/// What `url` is told of the page it is fetched for, as browsers do where the page says
+/// nothing else ("strict-origin-when-cross-origin"): its own site the address, another only
+/// which site it is, and an unencrypted one nothing of an encrypted page.
+fn referrer_for(page: &str, url: &str) -> Option<String> {
+    let (mut page, url) = (url::Url::parse(page).ok()?, url::Url::parse(url).ok()?);
+    if !matches!(page.scheme(), "http" | "https") || (page.scheme() == "https" && url.scheme() != "https") {
+        return None;
+    }
+    if page.origin() != url.origin() {
+        return Some(format!("{}/", page.origin().ascii_serialization()));
+    }
+    page.set_fragment(None);
+    let _ = page.set_username("");
+    let _ = page.set_password(None);
+    Some(page.into())
+}
+
 fn fetch(url: &str, referrer: &str, user_agent: &str, job: &Job) -> Option<Fetched> {
     if job.cancelled.load(Ordering::Acquire) || job.received.load(Ordering::Relaxed) > MAX_TOTAL {
         return None;
@@ -113,7 +139,28 @@ fn fetch(url: &str, referrer: &str, user_agent: &str, job: &Job) -> Option<Fetch
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return None;
     }
-    let response = kite_core::net::agent().get(url).header("Referer", referrer).header("User-Agent", user_agent).call().ok()?;
+    // (Redirects are followed here: a child's profile is kept from the same sites as in
+    // pages, wherever an address leads. Kite's own requests don't pass where pages' are held to it.)
+    let agent: ureq::Agent = kite_core::net::config_for(url).max_redirects(0).build().into();
+    let mut url = url.to_owned();
+    let mut hops = 0;
+    let response = loop {
+        if crate::ffi::blocked_for_child(&url).is_some() {
+            return None;
+        }
+        let mut request = agent.get(&url).header("User-Agent", user_agent);
+        if let Some(referrer) = referrer_for(referrer, &url) {
+            request = request.header("Referer", referrer);
+        }
+        let response = request.call().ok()?;
+        let location = response.headers().get("location").and_then(|l| l.to_str().ok());
+        let Some((to, _)) = crate::extensions::fetch_sent_on(&url, response.status().as_u16(), location) else { break response };
+        hops += 1;
+        if hops > 10 {
+            return None;
+        }
+        url = to;
+    };
     let mime = response
         .headers()
         .get("content-type")
@@ -121,8 +168,12 @@ fn fetch(url: &str, referrer: &str, user_agent: &str, job: &Job) -> Option<Fetch
         .map(|value| value.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
         .unwrap_or_default();
     let mut body = Vec::new();
-    response.into_body().into_reader().take(MAX_RESOURCE).read_to_end(&mut body).ok()?;
+    response.into_body().into_reader().take(MAX_RESOURCE + 1).read_to_end(&mut body).ok()?;
     job.received.fetch_add(body.len() as u64, Ordering::Relaxed);
+    // (Too large a one stays on the web, rather than being saved cut off.)
+    if body.len() as u64 > MAX_RESOURCE {
+        return None;
+    }
     Some(Fetched { body, mime })
 }
 
@@ -199,17 +250,17 @@ fn css_references(css: &str, base: &str) -> Vec<(std::ops::Range<usize>, String)
     let mut at = 0;
     while let Some(found) = css[at..].find("url(") {
         let start = at + found + 4;
-        let Some(end) = css[start..].find(')').map(|e| start + e) else { break };
-        let raw = css[start..end].trim();
-        let (inner, offset) = match raw.as_bytes().first() {
-            Some(b'"') | Some(b'\'') if raw.len() >= 2 => (&raw[1..raw.len() - 1], 1),
-            _ => (raw, 0),
+        let from = start + (css[start..].len() - css[start..].trim_start().len());
+        // (In quotes it ends with them, whatever brackets it has.)
+        let quote = css[from..].chars().next().filter(|c| matches!(c, '"' | '\''));
+        let (from, end) = match quote {
+            Some(quote) => (from + 1, css[from + 1..].find(quote).map(|e| from + 1 + e)),
+            None => (from, css[from..].find(')').map(|e| from + e)),
         };
+        let Some(end) = end else { break };
+        let inner = css[from..end].trim_end();
         if !inner.starts_with("data:") && !inner.is_empty() && !inner.starts_with('#') {
             if let Ok(resolved) = base.join(inner) {
-                // (The range of the address itself, without quotes.)
-                let lead = css[start..end].len() - css[start..end].trim_start().len();
-                let from = start + lead + offset;
                 out.push((from..from + inner.len(), resolved.to_string()));
             }
         }
@@ -446,6 +497,13 @@ mod tests {
             found,
             [("img/a.png", "https://example.org/css/img/a.png"), ("b.gif", "https://example.org/css/b.gif"), ("more.css", "https://example.org/css/more.css"),]
         );
+    }
+
+    #[test]
+    fn an_address_in_quotes_ends_with_them() {
+        let css = "a{b:url(\"Foto (groß).jpg\")} c{d:url('ü)')} e{f:url( ä )} g{h:url(\"open";
+        let found: Vec<&str> = css_references(css, "https://example.org/").iter().map(|(r, _)| &css[r.clone()]).collect();
+        assert_eq!(found, ["Foto (groß).jpg", "ü)", "ä"]);
     }
 
     #[test]

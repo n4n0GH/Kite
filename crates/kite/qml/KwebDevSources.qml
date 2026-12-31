@@ -5,6 +5,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "sourcepretty.js" as Pretty
 import "sourcemap.js" as SourceMap
+import "plaintext.js" as PlainText
 
 // The sources of kweb's developer tools (KwebDevTools.qml): the page's markup as it is
 // now, its scripts and its style sheets, as text to read. A sidebar lists them in groups
@@ -23,7 +24,8 @@ FocusScope {
     property bool shown: false
     function takeFocus() { side.forceActiveFocus() }
 
-    // [{k: "doc" | "script" | "sheet", i: which of them, s: its address or what it is}]
+    // [{k: "doc" | "script" | "sheet", i: the number the script in the page has for it, s: its
+    // address or what it is}]
     property var list: []
     property bool listed: false
     property int current: -1
@@ -59,12 +61,17 @@ FocusScope {
         return out
     }
 
+    // `keep`: the source to go on showing, if it is still there.
     function read(keep) {
         dev.call("sources", [], l => {
+            current = -1
             list = l || []
             listed = true
-            if (list.length > 0) show(keep === undefined ? 0 : Math.max(0, Math.min(keep, list.length - 1)))
+            // (With the originals of the maps that are there.)
             loadMaps()
+            const same = keep ? list.findIndex(s => s.k === keep.k && s.s === keep.s && (keep.k === "orig" || s.i === keep.i)) : -1
+            const alike = keep && same < 0 ? list.findIndex(s => s.k === keep.k && s.s === keep.s) : same
+            if (list.length > 0) show(Math.max(0, alike))
         })
     }
     // ---- source maps: the original files ----
@@ -157,8 +164,10 @@ FocusScope {
         note = text.length > limit ? "Shown: the first " + limit.toLocaleString(Qt.locale("en_US"), "f", 0) + " of " + text.length.toLocaleString(Qt.locale("en_US"), "f", 0) + " characters." : text === "" ? "It is empty." : ""
         body = text.length > limit ? text.substring(0, limit) : text
     }
-    function show(i) {
+    // `line`: to go to, once the text has come.
+    function show(i, line) {
         if (i < 0 || i >= list.length) return
+        wantLine = line || 0
         code.markLine = 0
         current = i
         raw = ""
@@ -222,8 +231,7 @@ FocusScope {
             Qt.callLater(() => code.goToLine(line))
             return
         }
-        wantLine = line
-        show(i)
+        show(i, line)
         prettyChosen = true
     }
     // A source's name: its file's, or what it is (a script in the page).
@@ -266,7 +274,7 @@ FocusScope {
                     icon.name: "view-refresh"
                     text: "Read again"
                     display: QQC2.AbstractButton.IconOnly
-                    onClicked: src.read(src.current)
+                    onClicked: src.read(src.list[src.current])
                     QQC2.ToolTip.text: text
                     QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -308,7 +316,7 @@ FocusScope {
                     }
                     HoverHandler { id: hover }
                     TapHandler { enabled: !row.group; onTapped: { side.forceActiveFocus(); src.show(row.modelData.at) } }
-                    QQC2.ToolTip.text: row.group ? "" : row.modelData.full
+                    QQC2.ToolTip.text: row.group ? "" : PlainText.tipText(row.modelData.full)
                     QQC2.ToolTip.visible: hover.hovered && !row.group
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     RowLayout {

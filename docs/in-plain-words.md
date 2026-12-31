@@ -6,8 +6,9 @@ Each section ends with where the full version is.
 
 ## The whole thing in a paragraph
 
-Kite is a web browser made of three parts. **Chromium** draws the web pages. Kite gets it ready-made
-(through Qt's QtWebEngine) and doesn't change it. **The interface** (windows, tabs, menus, settings)
+Kite is a web browser made of three parts. **The engine** draws the web pages. There are two:
+Chromium, which Kite gets ready-made (through Qt's QtWebEngine) and doesn't change, and kweb, Kite's
+own, built on Servo, which you can switch on. **The interface** (windows, tabs, menus, settings)
 is written in QML. **The core** is everything Kite remembers and decides: bookmarks, history,
 settings, passwords, the content blocker, extensions. It's written in Rust. A thin layer of C++ joins
 them where nothing else can.
@@ -107,7 +108,7 @@ Kite has two kinds of add-on, and the difference matters:
 
 | | Extension | Plugin |
 |---|---|---|
-| What it is | A Firefox WebExtension, from addons.mozilla.org or a file | A piece of Kite itself. Seven come with Kite (Mouse Gestures, Vim Keys, Picture-in-Picture, Plasma Integration, Reader View, Video Download, Translate); others install from a file |
+| What it is | A Firefox WebExtension, from addons.mozilla.org or a file | A piece of Kite itself. Eight come with Kite (Mouse Gestures, Vim Keys, Picture-in-Picture, Plasma Integration, Reader View, Video Download, Translate, Site Code); others install from a file |
 | What it may do | What its permissions allow, from rooms of its own | Anything Kite can: read every page, saved logins, history |
 | Will it keep working | Yes, the API is a stable one | No promise, since it uses Kite's insides |
 
@@ -219,7 +220,7 @@ bite you" in [architecture.md](architecture.md).
 
 | Word | Means here |
 |---|---|
-| Crate | A Rust package. Kite has two: `kite-core` (the core) and `kite` (the program) |
+| Crate | A Rust package. The two to know: `kite-core` (the core) and `kite` (the program); those named `kweb…` make up kweb |
 | Singleton | One of the four helpers Rust offers the interface: `Browser`, `Extensions`, `Passwords`, `FormFill` |
 | cxx-qt | The tool that turns a piece of Rust into something QML can call |
 | FFI, C ABI | The plain function calls by which Rust and C++ reach each other |

@@ -3,6 +3,9 @@
 //  * the profile-wide request interceptor (content blocking, DNR, webRequest)
 //  * cookie store mirroring (cookies API)
 // Everything here forwards to Rust via a small C ABI (src/ffi.rs).
+#include "kitebuf.h"
+#include <algorithm>
+#include <QSet>
 #include <QMimeDatabase>
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -32,6 +35,7 @@
 #include <QNetworkCookie>
 #include <QPointer>
 #include <QQmlApplicationEngine>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QWebEngineCookieStore>
@@ -58,8 +62,6 @@ public:
 #endif
 
 extern "C" {
-struct KiteBuf { unsigned char *ptr; size_t len; size_t cap; };
-void kite_buf_free(KiteBuf b);
 KiteBuf kite_serve(const char *url, const char *initiator, int inPrivate, int *status, KiteBuf *mime, int *cors, int *alone);
 KiteBuf kite_certificate_page(const char *host, const char *chainJson, const char *error);
 KiteBuf kite_intercept(const char *url, const char *firstParty, const char *initiator, const char *type, const char *method, int inPrivate);
@@ -77,15 +79,7 @@ KiteBuf kite_session_cookie_hosts();
 KiteBuf kite_own_proxy();
 }
 
-static QByteArray takeBuf(KiteBuf b)
-{
-    QByteArray out(reinterpret_cast<const char *>(b.ptr), qsizetype(b.len));
-    kite_buf_free(b);
-    return out;
-}
-
 static QPointer<QQuickWebEngineProfile> g_profile;
-static QPointer<QObject> g_offTheRecordProfile;
 static bool g_initialCookiesDone = false;
 
 // Held long-poll requests of sub-frame extension pages (see src/rpc.rs).
@@ -199,18 +193,6 @@ static void serveCertificatePage(QWebEngineUrlRequestJob *job)
     }
     auto *socket = new QSslSocket(job);
     socket->setPeerVerifyMode(QSslSocket::VerifyNone);   // to see it even when it's a bad one
-    // As the page's own connection goes: through the proxy set in Kite, directly if it
-    // says none, else as the system has it. (Looked up past a proxy that is set, this
-    // connection told the site the address the proxy is there to keep.)
-    const QList<QByteArray> route = takeBuf(kite_own_proxy()).split(' ');
-    if (route.size() == 3) {
-        socket->setProxy(QNetworkProxy(route.at(0) == "http" ? QNetworkProxy::HttpProxy : QNetworkProxy::Socks5Proxy, QString::fromUtf8(route.at(1)), route.at(2).toUShort()));
-    } else if (route.value(0) == "none") {
-        socket->setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
-    } else {
-        const auto proxies = QNetworkProxyFactory::systemProxyForQuery(QNetworkProxyQuery(host, int(port), QStringLiteral("https")));
-        if (!proxies.isEmpty()) socket->setProxy(proxies.first());
-    }
     const auto finish = [job, socket, host](const QString &error) {
         socket->disconnect();
         QJsonArray chain;
@@ -228,7 +210,28 @@ static void serveCertificatePage(QWebEngineUrlRequestJob *job)
     timeout->setSingleShot(true);
     QObject::connect(timeout, &QTimer::timeout, socket, [finish] { finish(QStringLiteral("Couldn't get the certificate: the site didn't answer in time.")); });
     timeout->start(10000);
-    socket->connectToHostEncrypted(host, quint16(port));
+    const auto connectBy = [socket, host, port](const QNetworkProxy &proxy) {
+        socket->setProxy(proxy);
+        socket->connectToHostEncrypted(host, quint16(port));
+    };
+    // As the page's own connection goes: through the proxy set in Kite, directly if it
+    // says none, else as the system has it. (Looked up past a proxy that is set, this
+    // connection told the site the address the proxy is there to keep.)
+    const QList<QByteArray> route = takeBuf(kite_own_proxy()).split(' ');
+    if (route.size() == 3) {
+        connectBy(QNetworkProxy(route.at(0) == "http" ? QNetworkProxy::HttpProxy : QNetworkProxy::Socks5Proxy, QString::fromUtf8(route.at(1)), route.at(2).toUShort()));
+    } else if (route.value(0) == "none") {
+        connectBy(QNetworkProxy(QNetworkProxy::NoProxy));
+    } else {
+        // (Asked on a thread of its own: the desktop's proxy may be a script, which takes its time.)
+        auto *asks = QThread::create([there = QPointer<QSslSocket>(socket), host, port, connectBy] {
+            const auto proxies = QNetworkProxyFactory::systemProxyForQuery(QNetworkProxyQuery(host, int(port), QStringLiteral("https")));
+            const QNetworkProxy proxy = proxies.isEmpty() ? QNetworkProxy(QNetworkProxy::NoProxy) : proxies.first();
+            QMetaObject::invokeMethod(qApp, [there, connectBy, proxy] { if (there) connectBy(proxy); }, Qt::QueuedConnection);
+        });
+        QObject::connect(asks, &QThread::finished, asks, &QObject::deleteLater);
+        asks->start();
+    }
 }
 
 class KiteSchemeHandler : public QWebEngineUrlSchemeHandler {
@@ -519,13 +522,6 @@ extern "C" void kite_cpp_delete_cookie(const char *json)
 
 // 1 when done through the profile; 0 when QtWebEngine hasn't been started this run
 // (Main.qml ensureQt): Rust deletes its files then.
-extern "C" int kite_cpp_delete_all_cookies()
-{
-    if (!g_profile) return 0;
-    g_profile->cookieStore()->deleteAllCookies();
-    return 1;
-}
-
 // All cookies of the primary profile (for deleting a site's cookies).
 static QList<QNetworkCookie> g_cookies;
 
@@ -571,38 +567,32 @@ extern "C" const char *kite_cpp_container_cookies(const char *id)
     return out.constData();
 }
 
-// Deletes the cookies of these very domains (a JSON array), in a container or (id "") the
-// primary profile: 1, or 0 when that profile isn't there (Rust changes its files then).
-extern "C" int kite_cpp_delete_cookies_on(const char *id, const char *domainsJson)
+// Deletes those of `cookies` that are of these domains (a JSON array), or, `under`, of a
+// name under one of them.
+static void deleteCookiesOf(QQuickWebEngineProfile *profile, const QList<QNetworkCookie> &cookies, const QByteArray &domainsJson, bool under)
+{
+    const QJsonArray domains = QJsonDocument::fromJson(domainsJson).array();
+    if (domains.isEmpty()) return;
+    for (const QNetworkCookie &c : cookies) {
+        const QString domain = c.domain().startsWith(QLatin1Char('.')) ? c.domain().mid(1) : c.domain();
+        const bool ofThem = std::any_of(domains.begin(), domains.end(), [&](const QJsonValue &d) {
+            const QString host = d.toString();
+            return domain == host || (under && domain.endsWith(QLatin1Char('.') + host));
+        });
+        if (ofThem) profile->cookieStore()->deleteCookie(c);
+    }
+}
+
+// Deletes the cookies of these very domains (a JSON array; under: and of the names under
+// them), in a container or (id "") the primary profile: 1, or 0 when that profile isn't
+// there (Rust changes its files then).
+extern "C" int kite_cpp_delete_cookies_on(const char *id, const char *domainsJson, int under)
 {
     const QString container = QString::fromUtf8(id);
     if (!(container.isEmpty() ? g_profile.data() : kiteContainerProfile(container))) return 0;
     auto *profile = container.isEmpty() ? g_profile.data() : awakeContainer(container);
-    const QJsonArray domains = QJsonDocument::fromJson(domainsJson).array();
-    const QList<QNetworkCookie> all = container.isEmpty() ? g_cookies : g_containerCookies.value(container);
-    for (const QNetworkCookie &c : all)
-        if (domains.contains(c.domain().startsWith(QLatin1Char('.')) ? c.domain().mid(1) : c.domain()))
-            profile->cookieStore()->deleteCookie(c);
+    deleteCookiesOf(profile, container.isEmpty() ? g_cookies : g_containerCookies.value(container), domainsJson, under);
     return 1;
-}
-
-// Delete the cookies of the given hosts and their subdomains (a JSON array).
-extern "C" void kite_cpp_delete_cookies_of(const char *hostsJson)
-{
-    if (!g_profile) return;
-    const auto hosts = QJsonDocument::fromJson(QByteArray(hostsJson)).array();
-    if (hosts.isEmpty()) return;
-    const QList<QNetworkCookie> all = g_cookies;
-    for (const QNetworkCookie &c : all) {
-        const QString domain = c.domain().startsWith(QLatin1Char('.')) ? c.domain().mid(1) : c.domain();
-        for (const auto &h : hosts) {
-            const QString host = h.toString();
-            if (domain == host || domain.endsWith(QLatin1Char('.') + host)) {
-                g_profile->cookieStore()->deleteCookie(c);
-                break;
-            }
-        }
-    }
 }
 
 // DNS over HTTPS ("privacy.dnsOverHttps"): 0 = system DNS, 1 = secure DNS
@@ -619,20 +609,12 @@ extern "C" void kite_cpp_apply_dns(int mode, const char *server)
         qWarning("Kite: DNS over HTTPS server not accepted: %s", server);
 }
 
-extern "C" int kite_cpp_clear_http_cache()
+// The cookies and/or cache of a container, or with "" of the profile outside them, through
+// QtWebEngine's profile for it if one of its tabs was opened this session: 1 then, 0 when
+// there is none (its files are not in use, and Rust deletes them instead).
+extern "C" int kite_cpp_clear(const char *id, int cookies, int cache)
 {
-    if (!g_profile) return 0;
-    g_profile->clearHttpCache();
-    return 1;
-}
-
-
-// A container's cookies and/or cache, through its profile if one of its tabs was opened
-// this session: 1 then, 0 when it wasn't (its files are not in use, and Rust deletes
-// them instead).
-extern "C" int kite_cpp_clear_container(const char *id, int cookies, int cache)
-{
-    auto *profile = static_cast<QQuickWebEngineProfile *>(kiteContainerProfile(QString::fromUtf8(id)));
+    auto *profile = *id ? static_cast<QQuickWebEngineProfile *>(kiteContainerProfile(QString::fromUtf8(id))) : g_profile.data();
     if (!profile) return 0;
     if (cookies) profile->cookieStore()->deleteAllCookies();
     if (cache) profile->clearHttpCache();
@@ -843,7 +825,7 @@ void kite_install_profile_hooks(QObject *profileObject, int kind)
         const int policy = kite_cookie_policy();
         return policy == 0 || (policy == 1 && !request.thirdParty);
     });
-    if (kind == 1) { g_offTheRecordProfile = profileObject; return; }
+    if (kind == 1) return;
     // (A container's storage is named "container-<id>", Main.qml.)
     if (kind == 0) {
         restoreSealedCookies(profile, QByteArray());
@@ -856,6 +838,13 @@ void kite_install_profile_hooks(QObject *profileObject, int kind)
             QObject::connect(store, &QWebEngineCookieStore::cookieAdded, profileObject, [id](const QNetworkCookie &c) { keepCookie(g_containerCookies[id], c, true); });
             QObject::connect(store, &QWebEngineCookieStore::cookieRemoved, profileObject, [id](const QNetworkCookie &c) { keepCookie(g_containerCookies[id], c, false); });
             restoreSealedCookies(profile, id.toUtf8());
+            // Cookies of sites set to "until Kite closes" left over from a session that
+            // didn't end normally: the first time only, those since are this session's.
+            static QSet<QString> looked;
+            if (!looked.contains(id)) {
+                looked.insert(id);
+                deleteCookiesOf(profile, g_containerCookies.value(id), takeBuf(kite_session_cookie_hosts()), true);
+            }
         } else
             qWarning("Kite: a container profile without its name (%s): its cookies aren't kept", qPrintable(storage));
     }
@@ -876,8 +865,7 @@ void kite_install_profile_hooks(QObject *profileObject, int kind)
     store->loadAllCookies();
     QTimer::singleShot(1500, profileObject, [] {
         g_initialCookiesDone = true;
-        // Cookies of sites set to "until Kite closes" left over from a
-        // session that didn't end normally.
-        kite_cpp_delete_cookies_of(takeBuf(kite_session_cookie_hosts()).constData());
+        // (Left over, as above.)
+        if (g_profile) deleteCookiesOf(g_profile, g_cookies, takeBuf(kite_session_cookie_hosts()), true);
     });
 }

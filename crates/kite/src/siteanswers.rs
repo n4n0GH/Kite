@@ -44,7 +44,6 @@ pub fn keep_site_answer(host: &str, what: &str, private: bool, answer: i32) {
     if what == "autoplay" {
         app().privacy.load_site_rules(&app().shared);
     }
-    #[cfg(feature = "kweb")]
     crate::push::permissions_changed();
 }
 

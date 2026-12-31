@@ -1,7 +1,7 @@
 # Native plugins
 
 Plugins are optional features that run as part of Kite. Mouse Gestures, Vim Keys,
-Picture-in-Picture, Plasma Integration, Reader View, Video Download and Translate are plugins that ship with Kite, in `crates/kite/plugins/`. Anyone can write one and
+Picture-in-Picture, Plasma Integration, Reader View, Video Download, Translate and Site Code are plugins that ship with Kite, in `crates/kite/plugins/`. Anyone can write one and
 hand it out as a file, and users install it with **Settings → Plugins & Extensions → Install Plugin
 from File…**. Users switch plugins on and off there. The toolbar's extensions panel lists those that are on, with a button to their settings.
 
@@ -66,7 +66,7 @@ what your feature needs: a manifest alone is valid, although it doesn't do anyth
 | `siteSettings` | No | The QML item shown in each site's page of Settings → Site Settings |
 | `actions` | No | Actions with optional shortcuts. They need `window` |
 | `pageScripts` | No | Scripts for web pages |
-| `settings` | No | Its settings and their defaults, any JSON. `enabled` isn't allowed |
+| `settings` | No | Its settings and their defaults, any JSON. `enabled` and `installation` aren't allowed |
 
 Paths have the form `plugins/<id>/…`, and must be inside the plugin's folder.
 
@@ -82,6 +82,7 @@ Paths have the form `plugins/<id>/…`, and must be inside the plugin's folder.
 | `runsOnSubFrames` | Whether it also runs in frames |
 | `injectionPoint` | **Kite's own numbering**: `0` as the document is created, `1` when it's ready, anything else later. Not the numbering of Qt's enum |
 | `engines` | Optional: the engines whose pages get it, of `"qtwebengine"` and `"kweb"`. Both if left out. A script that stands in for something one engine lacks belongs to that engine only: in the page's own world, a changed `navigator` or prototype is something bot checks look for |
+| `setting` | Optional: one of the plugin's settings. Pages get the script only while that is on. For world `0`, where the script can't look itself |
 
 `kite_core::plugins` checks all of this when the manifest loads, and a test makes it fail the test
 run if it's wrong.
@@ -194,6 +195,13 @@ Kite's own custom CSS and JavaScript are built this way (`plugins/site-code/`), 
 `Browser.setSiteText(host, "css" | "js", text)`, which knows only Kite's own site texts. A plugin's own
 data for a site goes in its settings, keyed by `host` (`app.setPluginSetting`).
 
+### Pictures and text from outside
+
+An `Image`, or a `Text` with an `<img>` in it, doesn't fetch anything from the network: QML would do that
+past the content blocker, the proxy and private windows. Ask for a picture yourself (`XMLHttpRequest`) and
+show it as a `data:` address. A text that isn't your own (a page's title, a file's name) needs
+`textFormat: Text.PlainText`, or it is drawn as markup.
+
 ### Running a program
 
 Plugins can't. There's no general way to start a program, on purpose: a plugin is fully trusted
@@ -202,7 +210,7 @@ a plugin's reach (reading pages, settings, the network) does not add up to. When
 specific tool, Kite adds a runner locked to that tool, and nothing else.
 
 The one so far is `YtDownloader` (in `org.kde.kite`), for the Video Download plugin. It runs only
-`yt-dlp`, found on `PATH` (never a path a plugin names), and Kite builds every argument: a plugin asks it
+`yt-dlp`, found on `PATH` or in the home folder beside the AppImage (never a path a plugin names), and Kite builds every argument: a plugin asks it
 to save a URL at a quality into a folder, Kite checks the URL is a YouTube video or a post on X (Twitter)
 and rebuilds it, checks the quality against a fixed list, and runs yt-dlp with arguments it wrote, and
 without any configuration file (`--ignore-config`: yt-dlp reads one from the folder it saves to, and such a
@@ -240,7 +248,7 @@ open need a reload, unless the plugin handles them itself (Vim Keys does).
 | Direction | How |
 |---|---|
 | Page script to window | `kitePluginSend(m)`, which arrives as `win.pluginMessage(tab, {plugin, m, document})`. Every plugin's window item hears every message, so **check `message.plugin`** first |
-| Window to page script | `tab.runInMainFrame(code)`, or `tab.runInFrames(code, (frame, result, top) => …)` for all frames with their results (`top`: the answer is the top frame's); it returns how many frames it asked |
+| Window to page script | `tab.runInMainFrame(code, answer => …)` for the page itself, or `tab.runInFrames(code, (frame, result, top) => …)` for all frames with their results (`top`: the answer is the top frame's); it returns how many frames it asked. In kweb's pages the frames run the code, but only the page answers |
 | Window to the page script that sent a message | `tab.runInDocument(message.document, code)`. In kweb's pages this is the only way into a frame of another site, such as an embedded player, which `runInFrames` doesn't reach. QtWebEngine's messages have no `document`, and the code runs in all frames, so it should check that it is meant (the media controls send a random name for each frame) |
 
 **Page content is untrusted.** The page can't forge the messages, but what your script reads from it

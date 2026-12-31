@@ -130,6 +130,24 @@ impl Storage {
         Ok(v.as_object().map(|o| o.iter().map(|(k, v)| k.len() + v.to_string().len()).sum()).unwrap_or(0))
     }
 
+    /// What Kite itself keeps for an extension: not in one of its areas, where the
+    /// extension would find it, and clear it away with its own.
+    pub fn own(&self, ext: &str, key: &str) -> Option<Value> {
+        let text: String =
+            self.db.query_row("SELECT value FROM storage WHERE ext = ?1 AND area = 'kite' AND key = ?2", params![ext, key], |r| r.get(0)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// (Null: nothing any more.)
+    pub fn set_own(&mut self, ext: &str, key: &str, value: &Value) -> anyhow::Result<()> {
+        if value.is_null() {
+            self.db.execute("DELETE FROM storage WHERE ext = ?1 AND area = 'kite' AND key = ?2", params![ext, key])?;
+        } else {
+            self.db.execute("INSERT OR REPLACE INTO storage (ext, area, key, value) VALUES (?1, 'kite', ?2, ?3)", params![ext, key, value.to_string()])?;
+        }
+        Ok(())
+    }
+
     /// Remove all data of an extension (uninstall).
     pub fn wipe(&mut self, ext: &str) -> anyhow::Result<()> {
         self.db.execute("DELETE FROM storage WHERE ext = ?1", [ext])?;

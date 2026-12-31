@@ -348,8 +348,7 @@ pub(crate) fn set_style_switches() {
     // mode, and nothing reads the text that `content` gives for its pictures aloud.
     stylo_static_prefs::set_pref!("layout.css.forced-color-adjust.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.content.alt-text.enabled", true);
-    // (The rules in an `@page` rule for a page's margins: read like the rule itself.
-    // Nothing is printed here.)
+    // (The rules in an `@page` rule for a page's margins.)
     stylo_static_prefs::set_pref!("layout.css.margin-rules.enabled", true);
     // Animations that a scroll moves (`animation-timeline`, `scroll()`, `view()`): script
     // says where the scroll is, see `scroll_driven.rs` in the patched Servo.
@@ -494,14 +493,14 @@ static REPORTS: OnceLock<Mutex<Reports>> = OnceLock::new();
 fn reports() -> std::sync::MutexGuard<'static, Reports> {
     REPORTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
-/// The longest report that is read.
+/// The most that is read of what one process writes.
 const MOST_OF_A_REPORT: usize = 4 * 1024 * 1024;
 
 fn read_report(process: u64) {
     let mut said = Vec::new();
     if let Some((file, read)) = reports().get_mut(&process) {
         let mut part = vec![0u8; 64 * 1024];
-        while said.len() < MOST_OF_A_REPORT {
+        while *read as usize + said.len() < MOST_OF_A_REPORT {
             // SAFETY: at most `part`'s length, from a file descriptor that is open. (Without
             // moving the place in the file, which is the writer's too.)
             let length = unsafe { libc::pread(file.as_raw_fd(), part.as_mut_ptr().cast(), part.len(), (*read + said.len() as u64) as libc::off_t) };

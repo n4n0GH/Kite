@@ -108,6 +108,9 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
             .as_array()
             .map(|list| list.iter().filter_map(|c| c["id"].as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
+        if let Ok(profiles) = kite_core::profiles::Profiles::open() {
+            profiles.adopt_old_cache(&profile.name);
+        }
         let cache = crate::containers::profile_cache_dir(&profile.name);
         crate::containers::tidy(profile.root(), cache.as_deref(), &listed);
         crate::containers::remove_shared_caches();
@@ -115,13 +118,19 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
     // Cookies sealed on disk (sealed.rs): decided before any profile or engine is made.
     crate::sealed::init(profile.root(), shared.settings().get_bool("privacy.sealCookies"), private);
     {
-        let trouble = crate::sealed::trouble();
+        let mut trouble = crate::sealed::trouble();
+        // (What couldn't be read of the profile's own files, kept beside the new ones.)
+        let kept: Vec<String> = kite_core::util::take_set_aside().iter().map(|p| p.display().to_string()).collect();
+        if !kept.is_empty() {
+            trouble = format!("Some of this profile's files are damaged. Kite started without what is in them, and kept them: {}", kept.join(", "));
+        }
         let mut notice = STARTUP_NOTICE.lock().unwrap_or_else(|e| e.into_inner());
         if !trouble.is_empty() && notice.is_empty() {
             *notice = trouble;
         }
     }
-    let runtime = Runtime::new(shared.clone())?;
+    let mut runtime = Runtime::new(shared.clone())?;
+    runtime.may_clear_history = Box::new(|| app().parental.allows(kite_core::parental::Permission::ClearHistory));
     runtime.blocking.take_calls(Box::new(crate::extensions::call_while_asked));
     if let Err(e) = runtime.blocking.start() {
         log::warn!("blocking webRequest unavailable: {e}");
@@ -225,7 +234,6 @@ impl App {
     /// Whether an extension has a say in what becomes of pages' requests: a listener for
     /// them, or rules. Never waits: while the runtime is busy the answer is yes, and who
     /// asks finds out where waiting holds nothing up.
-    #[cfg(feature = "kweb")]
     pub fn extensions_judge_requests(&self) -> bool {
         match self.runtime.try_lock() {
             Ok(runtime) => runtime.judges_requests(),
@@ -238,26 +246,22 @@ impl App {
         self.runtime.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn adblock_inputs(&self) -> (Vec<kite_core::adblock::Subscription>, String) {
+    fn adblock_inputs(&self) -> kite_core::adblock::Inputs {
         let s = self.shared.settings();
         (serde_json::from_value(s.get("adblock.subscriptions")).unwrap_or_default(), s.get_str("adblock.customRules"))
     }
 
-    /// Rebuild the content blocker from settings on a worker thread.
-    pub fn reload_adblock(&self, download: bool, done: impl FnOnce(anyhow::Result<usize>) + Send + 'static) {
-        let (subs, rules) = self.adblock_inputs();
-        let ab = self.adblock.clone();
-        std::thread::spawn(move || done(ab.rebuild(&subs, &rules, download)));
+    /// Rebuild the content blocker from settings on a worker thread (`AdBlock::rebuild`).
+    pub fn reload_adblock(&self, again: bool, done: impl FnOnce(anyhow::Result<(usize, Vec<String>)>) + Send + 'static) {
+        std::thread::spawn(move || done(app().adblock.rebuild(|| app().adblock_inputs(), again)));
     }
 
     /// At start: update the lists on a worker thread, and rebuild the content
     /// blocker only if the cached engine is out of date (`done` isn't called if not).
-    pub fn refresh_adblock(&self, done: impl FnOnce(anyhow::Result<usize>) + Send + 'static) {
-        let (subs, rules) = self.adblock_inputs();
-        let ab = self.adblock.clone();
-        std::thread::spawn(move || match ab.refresh(&subs, &rules) {
+    pub fn refresh_adblock(&self, done: impl FnOnce(anyhow::Result<(usize, Vec<String>)>) + Send + 'static) {
+        std::thread::spawn(move || match app().adblock.refresh(|| app().adblock_inputs()) {
             Ok(None) => {}
-            Ok(Some(lines)) => done(Ok(lines)),
+            Ok(Some(lines)) => done(Ok((lines, vec![]))),
             Err(e) => done(Err(e)),
         });
     }
@@ -500,7 +504,6 @@ pub fn safe_browsing_changed() {
 /// A child's profile starts out with kweb showing its pages (the user's choice,
 /// 2026-12-20): once, so that the parent can have it otherwise in Settings. (A setting that
 /// is as it would be by itself isn't stored, so that it was chosen can't be told later.)
-#[cfg(feature = "kweb")]
 fn show_with_kweb_at_first(shared: &Shared) {
     let mut settings = shared.settings();
     if !settings.get_bool("engine.kwebSetForChild") {
@@ -508,8 +511,6 @@ fn show_with_kweb_at_first(shared: &Shared) {
         let _ = settings.set("engine.kweb", true.into());
     }
 }
-#[cfg(not(feature = "kweb"))]
-fn show_with_kweb_at_first(_: &Shared) {}
 
 /// Parental controls as this Kite follows them (`kite_core::parental`).
 pub struct ParentalSession {
@@ -592,20 +593,22 @@ impl ParentalSession {
     }
 
     /// With safe search on, a search engine that can't be held to it is blocked: if
-    /// that's the one the address bar searches with, DuckDuckGo takes its place.
-    fn keep_search_engine_usable(&self, shared: &Shared) {
+    /// that's the one the address bar searches with, DuckDuckGo takes its place. Gives
+    /// its name then.
+    pub fn keep_search_engine_usable(&self, shared: &Shared) -> Option<&'static str> {
+        const INSTEAD: &str = "DuckDuckGo";
         if !self.restrictions().is_some_and(|r| r.safe_search) {
-            return;
+            return None;
         }
         let name = shared.settings().get_str("general.searchEngine");
         let engines = kite_core::search::load_engines(&shared.db()).unwrap_or_default();
         let blocked = |e: &kite_core::search::SearchEngine| {
             self.filter.check(&kite_core::util::host_of(&e.url.replace("%s", "x"))) == Some(kite_core::parental::Blocked::Search)
         };
-        if engines.iter().find(|e| e.name == name).is_some_and(blocked) {
-            log::info!("parental controls: {name} can't be held to safe search; searching with DuckDuckGo");
-            let _ = shared.settings().set("general.searchEngine", serde_json::Value::String("DuckDuckGo".into()));
-        }
+        engines.iter().find(|e| e.name == name).filter(|e| blocked(e))?;
+        log::info!("parental controls: {name} can't be held to safe search; searching with {INSTEAD}");
+        let _ = shared.settings().set("general.searchEngine", INSTEAD.into());
+        Some(INSTEAD)
     }
 }
 

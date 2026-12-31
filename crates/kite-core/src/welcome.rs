@@ -2,8 +2,9 @@
 //! choosing a search engine and how private Kite should be, and a moment while
 //! that's set up.
 //!
-//! A level is only a set of values for settings that also stand on their own in
-//! Settings, where each can be changed later. High is Kite's defaults.
+//! A level is a set of values for settings that also stand on their own in Settings,
+//! where each can be changed later. High is Kite's defaults, but for one thing that it and
+//! Extreme do besides: the search engines' addresses no longer say that Kite asks.
 
 use serde_json::{json, Value};
 

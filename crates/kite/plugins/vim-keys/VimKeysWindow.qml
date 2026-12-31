@@ -42,13 +42,14 @@ Item {
             if (t) t.runInFrames(code)
         }
     }
+    function pageScript() { return app.pluginScripts().find(x => x.name.startsWith("kite:plugin:" + plugin.id + ":")) }
     function installInOpenTabs() {
-        const s = app.pluginScripts().find(x => x.name.startsWith("kite:plugin:" + plugin.id + ":"))
+        const s = pageScript()
         if (s) eachOpenTab(s.sourceCode)
     }
     Component.onCompleted: installInOpenTabs()
-    // A page that should have the keys and doesn't: said in the log, with whether
-    // the profile still has the script for new pages, and given them. (It has
+    // A page that should have the keys and doesn't: said in the log (with whether
+    // QtWebEngine's profile still has the script for new pages), and given them. (It has
     // happened, in every tab at once, with nothing to say why.)
     function checkPage(tab) {
         const site = Rules.siteOf(tab.url)
@@ -56,11 +57,16 @@ Item {
         const address = String(tab.url)
         tab.view.runJavaScript("!!globalThis.__kiteVim", 1, there => {
             if (there !== false || String(tab.url) !== address) return
-            const s = app.pluginScripts().find(x => x.name.startsWith("kite:plugin:" + plugin.id + ":"))
-            const kept = s ? tab.view.profile.userScripts.find(s.name) : []
-            console.warn("vim-keys: no keys on " + site + " after it loaded; the profile has " + kept.length + " of its script"
-                + (kept.length === 1 ? (kept[0].sourceCode === s.sourceCode ? ", as it should be" : ", an older one") : "") + ". Given again.")
-            if (s) tab.runInFrames(s.sourceCode)
+            const s = pageScript()
+            if (!s) return
+            let scripts = ""
+            if (!tab.shownByKweb) {
+                const kept = tab.view.profile.userScripts.find(s.name)
+                scripts = "; the profile has " + kept.length + " of its script"
+                    + (kept.length === 1 ? (kept[0].sourceCode === s.sourceCode ? ", as it should be" : ", an older one") : "")
+            }
+            console.warn("vim-keys: no keys on " + site + " after it loaded" + scripts + ". Given again.")
+            tab.runInFrames(s.sourceCode)
         })
     }
     Component.onDestruction: eachOpenTab("globalThis.__kiteVim && __kiteVim.stop(); delete globalThis.__kiteVim")
@@ -76,10 +82,18 @@ Item {
         target: root.win
         function onPageLoaded(tab) { root.checkPage(tab) }
         function onPluginMessage(tab, message) {
-            if (message.plugin === root.plugin.id && tab === root.win.currentTab) root.handle(tab, message.m)
+            if (message.plugin !== root.plugin.id) return
+            if (message.m.cmd === "shown") {
+                // (Back to a page that was kept: page.js, `onHide`.)
+                const s = root.pageScript()
+                if (s) tab.runInDocument(message.document, s.sourceCode)
+            } else if (message.m.cmd === "focused") tab.runInDocument(message.document, "globalThis.__kiteVim && __kiteVim.pass(" + root.isInserting(tab) + ")")
+            else if (tab === root.win.currentTab) root.handle(tab, message.m)
         }
     }
-    property var inserting: ({})    // tabId → true while its page is in insert mode
+    // The tabs whose page is in insert mode: tabId → when that page began to load.
+    property var inserting: ({})
+    function isInserting(tab) { return inserting[tab.tabId] === tab.loadStartedAt }
     function handle(tab, m) {
         if (Rules.WINDOW_ACTIONS.includes(m.cmd)) { win.runAction(m.cmd); return }
         switch (m.cmd) {
@@ -97,17 +111,16 @@ Item {
             Browser.copyText(tab.url)
             win.toast("Copied " + tab.url, "edit-copy")
             break
-        case "toast": win.toast(String(m.text).substring(0, 80), plugin.icon); break
         // Insert mode (`i`): the keys are the page's, in all its frames, until Esc
-        // in any of them. (Which tabs are in it: a page in it that moves on starts
-        // over; the Esc there would say "on" once more, which is true.)
+        // in any of them. (A page in it that moves on starts over. A frame of another site
+        // is told as it gets the keyboard, "focused" above.)
         case "insert":
-            inserting[tab.tabId] = true
+            inserting[tab.tabId] = tab.loadStartedAt
             tab.runInFrames("globalThis.__kiteVim && __kiteVim.pass(true)")
             win.toast("Vim keys off until Esc", plugin.icon)
             break
         case "escape":
-            if (!inserting[tab.tabId]) break
+            if (!isInserting(tab)) break
             delete inserting[tab.tabId]
             tab.runInFrames("globalThis.__kiteVim && __kiteVim.pass(false)")
             win.toast("Vim keys on", plugin.icon)

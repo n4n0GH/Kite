@@ -54,8 +54,7 @@ FocusScope {
 
     function processesText() { return "Kite's own and " + now.processes + " for pages, one for each site" }
 
-    // The last sample, the rates since the one before, and the history of each figure.
-    property var last: null
+    // The latest sample, the rates since the one before, and the history of each figure.
     property var now: null
     property var rateNow: null
     property var cpuHistory: []
@@ -63,7 +62,7 @@ FocusScope {
     property var fpsHistory: []
 
     function reset() {
-        last = null; now = null; rateNow = null
+        now = null; rateNow = null
         cpuHistory = []; heapHistory = []; fpsHistory = []
     }
     function sampleOnce() {
@@ -75,7 +74,6 @@ FocusScope {
             try { kite = JSON.parse(Browser.devStats(page.thread || 0)) } catch (e) { return }
             const s = Perf.sample(page, kite, perf.dev.page.framesShown())
             const r = Perf.rates(perf.now, s)
-            perf.last = perf.now
             perf.now = s
             perf.rateNow = r
             if (r) {

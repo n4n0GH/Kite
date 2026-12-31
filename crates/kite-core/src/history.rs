@@ -71,6 +71,22 @@ pub fn site_visits(db: &Connection, host: &str) -> anyhow::Result<(i64, i64)> {
     )?)
 }
 
+/// The ways a term can stand in the history. (SQLite takes upper and lower case for the
+/// same in ASCII alone, and an address has a host's name as `xn--…`.)
+fn spellings(term: &str) -> Vec<String> {
+    let mut ways = vec![term.to_owned()];
+    if !term.is_ascii() {
+        let lower = term.to_lowercase();
+        let mut letters = lower.chars();
+        let capital: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
+        ways.extend([lower, capital, term.to_uppercase()]);
+        ways.extend(idna::domain_to_ascii(term));
+        ways.sort();
+        ways.dedup();
+    }
+    ways
+}
+
 /// Search history. Every whitespace separated term must match url or title.
 /// `start`/`end` bound the visit time (ms); 0 means unbounded.
 pub fn search(db: &Connection, text: &str, start: i64, end: i64, limit: usize) -> anyhow::Result<Vec<HistoryEntry>> {
@@ -78,10 +94,15 @@ pub fn search(db: &Connection, text: &str, start: i64, end: i64, limit: usize) -
 }
 
 fn matching(db: &Connection, text: &str, start: i64, end: i64, limit: usize, order: &str) -> anyhow::Result<Vec<HistoryEntry>> {
-    let terms: Vec<String> = text.split_whitespace().map(|t| format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))).collect();
+    let mut terms: Vec<String> = Vec::new();
     let mut sql = String::from("SELECT id, url, title, date, count FROM history WHERE 1=1");
-    for i in 0..terms.len() {
-        sql += &format!(" AND (url LIKE ?{0} ESCAPE '\\' OR title LIKE ?{0} ESCAPE '\\')", i + 1);
+    for term in text.split_whitespace() {
+        let mut ways = Vec::new();
+        for way in spellings(term) {
+            terms.push(format!("%{}%", way.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+            ways.push(format!("url LIKE ?{0} ESCAPE '\\' OR title LIKE ?{0} ESCAPE '\\'", terms.len()));
+        }
+        sql += &format!(" AND ({})", ways.join(" OR "));
     }
     if start > 0 {
         sql += &format!(" AND date >= {start}");
@@ -215,28 +236,74 @@ pub fn urls(db: &Connection) -> anyhow::Result<Vec<String>> {
     Ok(urls)
 }
 
-pub fn delete_url(db: &Connection, url: &str) -> anyhow::Result<()> {
-    db.execute("DELETE FROM history WHERE url = ?1", [url])?;
-    Ok(())
+/// What to forget of the history (`Shared::forget_history`, which every way of removing
+/// some of it goes through: more than this table tells where someone went).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Forget {
+    All,
+    /// Pages last visited between these times (ms since the epoch), both included.
+    Between(i64, i64),
+    /// Entries by their id.
+    Entries(Vec<i64>),
+    Address(String),
 }
 
-pub fn delete_id(db: &Connection, id: i64) -> anyhow::Result<()> {
-    db.execute("DELETE FROM history WHERE id = ?1", [id])?;
-    Ok(())
-}
-
-pub fn delete_range(db: &Connection, start: i64, end: i64) -> anyhow::Result<usize> {
-    Ok(db.execute("DELETE FROM history WHERE date >= ?1 AND date <= ?2", params![start, end])?)
-}
-
-pub fn clear(db: &Connection) -> anyhow::Result<()> {
-    db.execute("DELETE FROM history", [])?;
-    Ok(())
+/// Takes it out of the table; the addresses that went.
+pub(crate) fn delete(db: &Connection, what: &Forget) -> anyhow::Result<Vec<String>> {
+    let gone = |sql: &str, values: &[&dyn rusqlite::ToSql]| -> anyhow::Result<Vec<String>> {
+        let mut statement = db.prepare(sql)?;
+        let urls = statement.query_map(values, |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(urls)
+    };
+    match what {
+        Forget::All => gone("DELETE FROM history RETURNING url", &[]),
+        Forget::Between(start, end) => gone("DELETE FROM history WHERE date >= ?1 AND date <= ?2 RETURNING url", &[start, end]),
+        Forget::Address(url) => gone("DELETE FROM history WHERE url = ?1 RETURNING url", &[url]),
+        Forget::Entries(ids) => {
+            let mut all = vec![];
+            for id in ids {
+                all.extend(gone("DELETE FROM history WHERE id = ?1 RETURNING url", &[id])?);
+            }
+            Ok(all)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letters_beyond_ascii_are_found_in_either_case() {
+        let db = crate::db::open_in_memory().unwrap();
+        add_visit(&db, "https://xn--bcher-kva.example/", "Übersicht der BÜCHER").unwrap();
+        add_visit(&db, "https://other.example/", "Uebersicht").unwrap();
+        for text in ["übersicht", "Übersicht", "ÜBERSICHT", "bücher", "bücher übersicht"] {
+            assert_eq!(search(&db, text, 0, 0, 9).unwrap().len(), 1, "{text}");
+        }
+        add_visit(&db, "https://xn--bcher-kva.example/2", "Ohne").unwrap();
+        assert_eq!(search(&db, "bücher", 0, 0, 9).unwrap().len(), 2, "by its address");
+        assert!(search(&db, "ä", 0, 0, 9).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_is_forgotten_is_told() {
+        let db = crate::db::open_in_memory().unwrap();
+        let fill = || {
+            for (url, date) in [("https://a.org/", 10), ("https://b.org/", 20), ("https://c.org/", 30)] {
+                add_visit(&db, url, "").unwrap();
+                db.execute("UPDATE history SET date = ?2 WHERE url = ?1", params![url, date]).unwrap();
+            }
+        };
+        fill();
+        assert_eq!(delete(&db, &Forget::Between(20, 30)).unwrap(), ["https://b.org/", "https://c.org/"]);
+        fill();
+        assert_eq!(delete(&db, &Forget::Address("https://a.org/".into())).unwrap(), ["https://a.org/"]);
+        let id = get(&db, "https://b.org/").unwrap().unwrap().id;
+        assert_eq!(delete(&db, &Forget::Entries(vec![id, 999])).unwrap(), ["https://b.org/"]);
+        assert_eq!(delete(&db, &Forget::All).unwrap(), ["https://c.org/"]);
+        assert!(super::urls(&db).unwrap().is_empty());
+    }
 
     #[test]
     fn visits_are_counted_for_a_site_and_no_other() {

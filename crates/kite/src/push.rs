@@ -174,13 +174,9 @@ fn settings_program() -> Option<std::path::PathBuf> {
 
 pub fn open_settings() {
     let Some(program) = settings_program() else { return };
-    match std::process::Command::new(program).arg("kcm_push_notifications").spawn() {
-        // (Waited for, or it stays as a zombie.)
-        Ok(mut settings) => in_the_background(move || {
-            let _ = settings.wait();
-        }),
-        Err(error) => log::warn!("push: System Settings can't be started: {error}"),
-    }
+    let mut settings = kite_core::external::command(&program);
+    settings.arg("kcm_push_notifications");
+    crate::let_run(settings);
 }
 
 fn in_the_background(what: impl FnOnce() + Send + 'static) {

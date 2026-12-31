@@ -184,14 +184,7 @@ fn in_a_process_of_its_own() {
         kweb_view_commit_text(h, not_utf8.as_ptr());
         kweb_view_commit_text(h, std::ptr::null());
     }
-    let (mut received, mut total) = (7i64, 7i64);
-    // SAFETY: the out-pointers are written for the call only if the download is known.
-    assert_eq!(unsafe { kweb_download_state(u64::MAX, &mut received, &mut total) }, -1, "no such download");
-    assert_eq!((received, total), (7, 7), "and nothing written");
-    // SAFETY: a null path, as C++ may give it.
-    assert_eq!(unsafe { kweb_download_accept(u64::MAX, std::ptr::null()) }, 0);
     kweb_download_cancel(u64::MAX);
-    kweb_download_forget(u64::MAX);
     // SAFETY: the context is C++'s, not read.
     assert!(unsafe { kweb_view_adopt(u64::MAX, notify, 0x5eed as *mut c_void) }.is_null(), "no such opened view");
     kweb_view_refuse(u64::MAX);
