@@ -299,6 +299,14 @@ fn extensions_allowed() -> bool {
     app().parental.allows(kite_core::parental::Permission::Extensions)
 }
 
+/// Whether an add-on of that name there (or id, or the address of its page) is installed from
+/// Mozilla's site.
+fn is_installed_from_amo(what: &str) -> bool {
+    let slug = amo::slug_from_url(what);
+    let name = slug.as_deref().unwrap_or(what);
+    app().runtime().registry.extensions.iter().any(|e| e.info.source == "amo" && (e.info.id == name || e.info.amo_slug == name))
+}
+
 const EXTENSIONS_LOCKED: &str = "Extensions can't be installed or changed in this profile (parental controls).";
 
 impl qobject::Extensions {
@@ -635,6 +643,19 @@ impl qobject::Extensions {
     fn start_download(self: Pin<&mut Self>, what: String, direct_url: Option<String>) {
         if !extensions_allowed() {
             self.install_status(q(json!({"state": "error", "message": EXTENSIONS_LOCKED}).to_string()));
+            return;
+        }
+        // (Kite fetches this itself, past the request interceptor: a child's profile is kept from
+        // the same sites here, unless a parent has unlocked it. What is newer of an add-on that
+        // is installed already may come.)
+        let from = direct_url.as_deref().unwrap_or(amo::API);
+        let parental = &app().parental;
+        if !parental.unlocked.load(std::sync::atomic::Ordering::Relaxed)
+            && crate::ffi::blocked_for_child(from).is_some()
+            && !(direct_url.is_none() && is_installed_from_amo(&what))
+        {
+            let message = format!("{} is blocked in this profile (parental controls).", kite_core::util::host_of(from));
+            self.install_status(q(json!({"state": "error", "message": message}).to_string()));
             return;
         }
         let thread = self.qt_thread();

@@ -5,7 +5,7 @@
 //! while the engine goes on (a thread of kweb's waits for it, not the one that paints),
 //! and kweb knows which tab and which document a request is from.
 
-use crate::ffi::{ask_web_request_listeners, blocked_for_child, builtin_page_redirect, ListenersSay, PageRequest};
+use crate::ffi::{ask_web_request_listeners, blocked_for_child, builtin_page_redirect, is_free_addon_download, ListenersSay, PageRequest};
 use crate::state::app;
 use kite_core::webext::dnr::Outcome;
 use kweb::Verdict;
@@ -141,7 +141,7 @@ fn look_at(asked: &Asked, url: &str, extensions: Option<Option<i64>>, headers: &
     let a = app();
     let kind = asked.kind;
     // Never interfere with add-on installs from AMO.
-    if kite_core::webext::amo::is_amo_download(url) {
+    if is_free_addon_download(url) {
         return Step::Send;
     }
     // A page load goes where Kite sends it: a warning about a dangerous site (a page of

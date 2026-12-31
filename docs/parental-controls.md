@@ -95,7 +95,10 @@ The three that are on come to about 550,000 sites. They're kept as sorted hashes
 for all under it: `example.com` also for `img.cdn.example.com`. Every request goes through the
 check (`kite_intercept` in `src/ffi.rs`, `src/kweb_requests.rs` for kweb's pages), not only pages: nothing loads from a listed site into
 another page either, and extensions' own requests are held to the same. A page load gets a page
-that says why (`kite:blocked`), with "Allow this site…" for the parent.
+that says why (`kite:blocked`), with "Allow this site…" for the parent. The files of add-ons are no
+exception, also where the Add-ons window fetches them (`start_download` in `src/extensions.rs`): with
+`addons.mozilla.org` blocked nothing is installed from there, except by a parent who has unlocked
+Parental Controls. An installed add-on may still be updated.
 
 Until a list has been downloaded, no site opens ("Not ready yet", which tries again by itself):
 without a list there's nothing to tell sites apart by.

@@ -815,6 +815,12 @@ pub(crate) fn blocked_for_child(url: &str) -> Option<kite_core::parental::Blocke
     filter.check(&kite_core::util::host_of(url))
 }
 
+/// The file of an add-on from Mozilla's site, which nothing interferes with. In a child's
+/// profile that is kept from that site it is a request like any other.
+pub(crate) fn is_free_addon_download(url: &str) -> bool {
+    kite_core::webext::amo::is_amo_download(url) && blocked_for_child(url).is_none()
+}
+
 /// Where Kite itself sends a page load instead: to the page for a site blocked in a
 /// child's profile, to a warning about a dangerous site, without tracking parameters,
 /// over https (privacy.*).
@@ -978,7 +984,7 @@ fn take_page_load_tab(url: &str) -> Option<i64> {
 /// false: a load that can't simply be started again (going back, a form being
 /// posted) is the interceptor's to decide; this only says which tab it is in.
 pub fn page_load_redirect(url: &str, in_private: bool, tab: i64, redirect_here: bool) -> String {
-    if !(url.starts_with("http:") || url.starts_with("https:")) || kite_core::webext::amo::is_amo_download(url) {
+    if !(url.starts_with("http:") || url.starts_with("https:")) || is_free_addon_download(url) {
         return String::new();
     }
     if !redirect_here {
@@ -1056,7 +1062,7 @@ pub unsafe extern "C" fn kite_intercept(
                     }
                 }
                 // Never interfere with add-on installs from AMO.
-                if kite_core::webext::amo::is_amo_download(url) {
+                if is_free_addon_download(url) {
                     return String::new();
                 }
                 // A child's profile: nothing is fetched from a site it's kept from, whatever
