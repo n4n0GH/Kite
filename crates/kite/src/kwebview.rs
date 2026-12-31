@@ -457,6 +457,7 @@ fn engine() -> &'static kweb::Engine {
         let webgpu = a.shared.settings().get_bool("engine.kwebWebGpu");
         let engine = kweb::Engine::start(kweb::Config {
             profile_dir: Some(a.shared.profile.root.join("kweb")),
+            private_dir: kite_core::util::memory_dir(),
             user_agent,
             proxy,
             // A site's own (Site Settings), as QtWebEngine's pages get it.

@@ -300,7 +300,10 @@ tabs *lazily*: a restored tab has only a `pendingUrl` until it's on view (`WebTa
 
 `Main` holds `profile`, `privateProfile` and one profile per container (`containerProfile`). Each gets
 the same hooks and scripts (`allProfiles`, `installUserScripts`). Extensions only run in private windows
-if allowed. `kite --private` uses a throwaway profile folder, deleted at exit.
+if allowed. `kite --private` uses a throwaway profile folder, deleted at exit. It is in memory
+(`Profile::open_private`, `util::memory_dir`: `/dev/shm`, else another folder that is a tmpfs), as is
+what private pages need files for (`Config::private_dir` in kweb): nothing of either is to be on a
+disk. What a crash left there goes at the next start.
 
 The containers are one setting, `privacy.containerList`. Settings and extensions
 (`contextualIdentities`, `webext/identities`) both change that list, and each hears of the other's

@@ -74,7 +74,7 @@ fn words_of(fault: &(dyn std::any::Any + Send)) -> String {
 
 /// Does a piece of the engine's work. A fault in it (a panic) ends that piece, not the engine:
 /// all tabs' pages hang on this one thread, which went down with the first fault of any (a
-/// page whose painting had ended, and the next move of the mouse over it: the user, 2026-12-20).
+/// page whose painting had ended, and the next move of the mouse over it, 2026-12-20).
 /// One that comes again and again is let through, and the engine ends.
 fn guarded<R>(faults: &Faults, what: &str, work: impl FnOnce() -> R) -> Option<R> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
@@ -564,7 +564,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     }
     // The private pages' storage, in a folder of kweb's that goes with the engine
     // (`private_storage.rs`).
-    if let Some(folder) = crate::private_storage::claim(&std::env::temp_dir()) {
+    if let Some(folder) = crate::private_storage::claim(config.private_dir.as_deref(), &std::env::temp_dir()) {
         // (The Cache API's of private views too: servo-script's `cache_api`.)
         script::opfs::set_private_root(Some(folder.clone()));
         servo::set_private_storage_folder(folder);
@@ -1064,8 +1064,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             script::stop_busy_script(webview.id(), BUSY_FOR_STOP);
             let navigating = shared.navigating.lock().unwrap_or_else(|e| e.into_inner()).clone();
             match navigating.and_then(|url| Url::parse(&url).ok()) {
-                // The page waited for, afresh, in place of the request on its way (work.txt
-                // 2026-12-12: a page still loading could not be reloaded).
+                // The page waited for, afresh, in place of the request on its way (a page still loading could not be reloaded).
                 Some(url) if anew => webview.load_anew(url),
                 Some(url) => webview.load(url),
                 None if anew => webview.reload_anew(),
@@ -1650,7 +1649,7 @@ impl WebViewDelegate for Delegate {
 
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
         // (What Kite shows as loading follows these and the navigations below: a tab
-        // that never stops loading, work.txt 2026-12-15.)
+        // that never stops loading, 2026-12-15.)
         nav_trace(format_args!("load state for Kite: {status:?}"));
         // A new page: a dialog of the one before is not to stand over it (a frame of
         // another site, on a thread of its own, may have sent the page elsewhere). (Told
@@ -1732,8 +1731,7 @@ impl WebViewDelegate for Delegate {
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
         // (An address of another program's, `mailto:`, `smb:`, `magnet:`, `ftp:`: the engine
         // cannot show it, and the page showed "Error loading page". The browser is told,
-        // and asks whether to hand it to the desktop, as with QtWebEngine; work.txt
-        // 2026-12-12.)
+        // and asks whether to hand it to the desktop, as with QtWebEngine.)
         let scheme = request.url.scheme().to_owned();
         let loads = matches!(scheme.as_str(), "http" | "https" | "file" | "data" | "blob" | "about" | "javascript" | "view-source")
             || scheme == crate::pdf::SCHEME

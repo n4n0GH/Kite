@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT: &str = "default";
 /// Directories of `--private` runs (paths: `private-<pid>-<random letters>`), not profiles.
 const PRIVATE_PREFIX: &str = "private-";
+/// What stands before that in the folder in memory (`Profile::open_private`), which is
+/// everybody's.
+pub const IN_MEMORY: &str = "kite-";
 const LOCK_FILE: &str = "profile.lock";
 /// A profile's picture, in its directory: it's renamed and deleted with it.
 const AVATAR_FILE: &str = "avatar.png";
@@ -306,16 +309,27 @@ impl Profiles {
 /// just been made (`at_least_old`: it may not hold its lock yet). How many went.
 ///
 /// What stays in such a folder is what Kite itself keeps: settings, site permissions,
-/// certificate exceptions, bookmarks added in that session.
+/// certificate exceptions, bookmarks added in that session. (On a disk, `base`, it was up
+/// to Kite 1.1.17.)
 pub fn sweep_private(base: &Path, at_least_old: std::time::Duration) -> usize {
-    let Ok(entries) = std::fs::read_dir(base.join("profiles")) else { return 0 };
+    let in_memory = crate::util::memory_dir().map_or(0, |memory| sweep(&memory, &format!("{IN_MEMORY}{PRIVATE_PREFIX}"), at_least_old));
+    in_memory + sweep(&base.join("profiles"), PRIVATE_PREFIX, at_least_old)
+}
+
+fn sweep(all: &Path, prefix: &str, at_least_old: std::time::Duration) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(all) else { return 0 };
+    // SAFETY: only asks who this process belongs to.
+    let user = unsafe { libc::geteuid() };
     let mut gone = 0;
     for entry in entries.filter_map(|e| e.ok()) {
         let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
-        if !name.starts_with(PRIVATE_PREFIX) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+        if !name.starts_with(prefix) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        // (Another user's, in the folder that is everybody's, is not looked into.)
+        let about = entry.metadata().ok().filter(|m| m.uid() == user);
+        let age = about.and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok());
         if age.is_none_or(|a| a < at_least_old) {
             continue;
         }
@@ -378,13 +392,14 @@ mod tests {
         // One of them is a Kite that is still running.
         let running = lock(&profiles.join("private-200-bbbb")).unwrap();
         // Just made ones are left: their Kite may not hold its lock yet.
-        assert_eq!(sweep_private(dir.path(), std::time::Duration::from_secs(3600)), 0);
-        assert_eq!(sweep_private(dir.path(), std::time::Duration::ZERO), 2);
+        let sweep = |age| sweep(&profiles, PRIVATE_PREFIX, age);
+        assert_eq!(sweep(std::time::Duration::from_secs(3600)), 0);
+        assert_eq!(sweep(std::time::Duration::ZERO), 2);
         let mut left: Vec<String> = std::fs::read_dir(&profiles).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, ["Work", "default", "private-200-bbbb"]);
         drop(running);
-        assert_eq!(sweep_private(dir.path(), std::time::Duration::ZERO), 1);
+        assert_eq!(sweep(std::time::Duration::ZERO), 1);
     }
 
     fn names(p: &Profiles) -> Vec<String> {

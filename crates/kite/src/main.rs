@@ -415,14 +415,15 @@ fn main() {
     // A link handed to the only Kite that's open joins what's open already: nothing new opens.
     let mut joins = false;
     let mut integrity = None;
+    // What private Kites that crashed left goes with the next Kite of any kind.
+    if let Ok(base) = kite_core::paths::base_dir() {
+        kite_core::profiles::sweep_private(&base, std::time::Duration::from_secs(60));
+    }
     if private {
         // A folder of its own, gone when this Kite ends. With something random in its
         // name: by the process id alone, a folder left by a Kite that crashed was the
         // next one's that got the same id (in a Flatpak, ids start over each time),
-        // with what was allowed and stored in it. And what such Kites left is cleared.
-        if let Ok(base) = kite_core::paths::base_dir() {
-            kite_core::profiles::sweep_private(&base, std::time::Duration::from_secs(60));
-        }
+        // with what was allowed and stored in it.
         profile = format!("private-{}-{}", std::process::id(), &kite_core::config::secret()[..8]);
     } else if !chosen {
         let profiles = kite_core::profiles::Profiles::open().ok();

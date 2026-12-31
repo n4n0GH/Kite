@@ -245,6 +245,10 @@ impl script::rich_clipboard::DesktopClipboard for RichClipboard {
 pub struct Config {
     /// Where cookies, storage and the cache are kept. None: nothing outlives the engine.
     pub profile_dir: Option<PathBuf>,
+    /// A folder in the computer's memory, for what private pages keep and need for a while:
+    /// none of it is to be on a disk. None: what sites store is in the system's temporary
+    /// folder until the engine ends, and of videos only the part around what plays is there.
+    pub private_dir: Option<PathBuf>,
     /// The User-Agent header; None for the engine's own.
     pub user_agent: Option<String>,
     /// The proxy pages' requests go through: an address (`http://host:port`,

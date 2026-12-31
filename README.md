@@ -453,7 +453,9 @@ saved or update an existing entry; never from private windows.
 Their pages stay out of history, the saved session, closed tabs, the favicon cache and site
 settings (zoom applies to the tab only). What is typed in the address bar isn't sent for search
 suggestions. Downloads are listed until the last private window closes, never saved to the list
-(the files themselves stay). Their start page and address bar show only the tiles and bookmarks
+(the files themselves stay). What their sites store, and what is kept of a video while it plays,
+is in the computer's memory and never written to a disk; the same goes for the whole profile of
+`kite --private`. Their start page and address bar show only the tiles and bookmarks
 you added, unless Settings → Privacy says to show pages from the history there too. Only extensions allowed there run or see anything (below). Things
 done on purpose are kept: bookmarks, site settings and
 content blocker exceptions. A private window's bars and title bar are purple, to tell it from the

@@ -145,6 +145,12 @@ thread_local! {
     static CALLER: RefCell<Option<(u64, Arc<Whose>)>> = const { RefCell::new(None) };
 }
 
+/// Whether a page process has private pages, by its number: from when its door is there, until
+/// it has ended.
+pub fn is_private(number: u64) -> bool {
+    locked(&PAGES).get(&number).is_some_and(|page| page.whose.private)
+}
+
 /// While a [`Word`] or a [`Question`] is dealt with in Kite: the process it came from. `None`
 /// where the pages are in this process.
 pub fn caller() -> Option<(u64, Arc<Whose>)> {

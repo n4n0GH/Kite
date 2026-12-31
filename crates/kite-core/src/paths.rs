@@ -61,6 +61,15 @@ impl Profile {
         Self::open_at(base_dir()?.join("profiles").join(name), name)
     }
 
+    /// The throwaway one of a `kite --private`: in memory, so that nothing of it is ever on a
+    /// disk (beside the others, where a computer has no such place).
+    pub fn open_private(name: &str) -> anyhow::Result<Self> {
+        match crate::util::memory_dir() {
+            Some(memory) => Self::open_at(memory.join(format!("{}{name}", crate::profiles::IN_MEMORY)), name),
+            None => Self::open(name),
+        }
+    }
+
     pub fn open_at(root: PathBuf, name: &str) -> anyhow::Result<Self> {
         // History, cookies, passwords and settings are the user's alone. The
         // files are made with the usual umask (0644), so it's the folders that

@@ -98,7 +98,7 @@ pub static INSTANCE: Mutex<Option<kite_core::instance::Instance>> = Mutex::new(N
 
 fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::Result<()> {
     install_notifyrc();
-    let profile = kite_core::Profile::open(profile)?;
+    let profile = if private { kite_core::Profile::open_private(profile)? } else { kite_core::Profile::open(profile)? };
     let shared = Shared::open(profile.clone())?;
     // What removed containers kept, before any container is in use (containers.rs).
     {
@@ -501,7 +501,7 @@ pub fn safe_browsing_changed() {
     cvar.notify_one();
 }
 
-/// A child's profile starts out with kweb showing its pages (the user's choice,
+/// A child's profile starts out with kweb showing its pages (since
 /// 2026-12-20): once, so that the parent can have it otherwise in Settings. (A setting that
 /// is as it would be by itself isn't stored, so that it was chosen can't be told later.)
 fn show_with_kweb_at_first(shared: &Shared) {

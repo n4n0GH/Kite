@@ -10,7 +10,7 @@ use std::fs::File;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 use std::time::Duration;
 
 use kweb_sandbox::{Fence, Mode, Rules};
@@ -94,20 +94,52 @@ pub(crate) fn arguments(number: u64) -> Vec<OsString> {
 }
 
 /// A page process's own folder, for the parts of videos that are there already, which can be
-/// more than belongs in memory. It goes when the process does.
+/// more than belongs in memory. It goes when the process does. One with private pages has it in
+/// memory all the same (how much may be there: [`room_for_copies`]), or none.
 fn own_folder(number: u64) -> Option<PathBuf> {
-    let all = OWN.get_or_init(|| {
-        let all = folder_of_this_kite(&cache_folder()?.join("kite-pages"))?;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
         kweb_bridge::on_gone(|number| {
-            if let Some(Some(all)) = OWN.get() {
+            for all in [OWN.get().cloned().flatten(), private_folders()].into_iter().flatten() {
                 let _ = std::fs::remove_dir_all(all.join(number.to_string()));
             }
         });
-        Some(all)
     });
-    let folder = all.as_ref()?.join(number.to_string());
+    let all = if kweb_bridge::is_private(number) {
+        private_folders()?
+    } else {
+        OWN.get_or_init(|| folder_of_this_kite(&cache_folder()?.join("kite-pages"))).clone()?
+    };
+    let folder = all.join(number.to_string());
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).ok()?;
     Some(folder)
+}
+
+fn private_folders() -> Option<PathBuf> {
+    crate::private_storage::in_memory("pages")
+}
+
+/// In a page process: how much of a file may be kept in its folder, if that is in memory (as
+/// that of private pages is): a quarter of what is free there, and no more than 1 GB. Of a
+/// larger file there is only the part around what plays. `KWEB_COPY_ROOM` (a test hook): so many bytes.
+#[cfg(feature = "media")]
+fn room_for_copies() -> u64 {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    if let Some(asked) = ASKED.get_or_init(|| std::env::var("KWEB_COPY_ROOM").ok()?.parse().ok()) {
+        return *asked;
+    }
+    let Some(folder) = cache_folder().and_then(|folder| std::ffi::CString::new(folder.into_os_string().into_vec()).ok()) else {
+        return u64::MAX;
+    };
+    // SAFETY: a name that ends in a zero, and a struct of plain numbers that the system fills in.
+    let (told, about) = unsafe {
+        let mut about: libc::statfs = std::mem::zeroed();
+        (libc::statfs(folder.as_ptr(), &mut about), about)
+    };
+    if told != 0 || about.f_type != libc::TMPFS_MAGIC {
+        return u64::MAX;
+    }
+    (about.f_bavail.saturating_mul(about.f_bsize as u64) / 4).min(1 << 30)
 }
 
 /// The folder all of those are in.
@@ -255,6 +287,8 @@ pub(crate) fn enter(arguments: impl Iterator<Item = OsString>) -> std::io::Resul
     if mode != Mode::Off {
         set_environment(rules.own.first());
     }
+    #[cfg(feature = "media")]
+    servo_media_gstreamer::set_room_for_copies(room_for_copies);
     if mode == Mode::On && kweb_sandbox::threads() > 1 {
         return Err(std::io::Error::other("there are threads already"));
     }

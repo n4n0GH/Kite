@@ -138,7 +138,9 @@ pub(crate) fn sink(event: script::downloads::DownloadEvent<'_>) {
     use script::downloads::DownloadEvent;
     match event {
         DownloadEvent::Start { id, webview_id, url, file_name, mime, total } => {
-            let folder = folder();
+            // (A private page's in memory, until it has its place.)
+            let private = net_traits::site_rules::is_private_webview(webview_id);
+            let folder = private.then(|| crate::private_storage::in_memory("downloads")).flatten().unwrap_or_else(folder);
             let _ = std::fs::create_dir_all(&folder);
             let path = folder.join(format!("{id}.part"));
             let file = File::create(&path).ok();

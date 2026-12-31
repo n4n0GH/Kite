@@ -1026,7 +1026,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/lib.rs b/servo-media-gstreamer/lib.rs
 --- a/servo-media-gstreamer/lib.rs
 +++ b/servo-media-gstreamer/lib.rs
-@@ -5,14 +5,18 @@
+@@ -5,14 +5,19 @@
  pub mod audio_decoder;
  pub mod audio_sink;
  pub mod audio_stream_reader;
@@ -1039,13 +1039,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  pub mod player;
 +mod plugging; // (kweb)
 +mod reading; // (kweb)
++pub use reading::set_room_for_copies;
  mod registry_scanner;
  mod render;
 +mod sound; // (kweb)
  mod source;
  pub mod webrtc;
  
-@@ -24,12 +28,10 @@
+@@ -24,12 +29,10 @@
  use std::thread;
  use std::vec::Vec;
  
@@ -1058,7 +1059,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  use servo_base::generic_channel::GenericCallback;
  use servo_media::{Backend, BackendDeInit, BackendInit, MediaInstanceError, SupportsMediaType};
  use servo_media_audio::context::{AudioContext, AudioContextOptions};
-@@ -72,7 +74,22 @@
+@@ -72,7 +75,22 @@
          plugin_dir: PathBuf,
          plugins: &'a [T],
      ) -> Result<Box<dyn Backend>, ErrorLoadingPlugins<'a>> {
@@ -1081,7 +1082,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
          // GStreamer between 1.19.1 and 1.22.7 will not send messages like "end of stream"
          // to GstPlayer unless there is a GLib main loop running somewhere. We should remove
-@@ -94,13 +111,13 @@
+@@ -94,13 +112,13 @@
          {
              // Remove the va plugins that have some issues on certain platforms.
              // When the driver is fixed we will remove this.
@@ -1098,7 +1099,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
  
          // This is a workaround for a race condition in GStreamer. Real fix is
-@@ -112,7 +129,11 @@
+@@ -112,7 +130,11 @@
          {
              static PULSESINK_KEEPALIVE: std::sync::OnceLock<Option<gstreamer::Element>> =
                  std::sync::OnceLock::new();
@@ -1110,7 +1111,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                  let sink = gstreamer::ElementFactory::make("pulsesink").build().ok()?;
                  sink.set_state(gstreamer::State::Ready).ok()?;
                  Some(sink)
-@@ -263,6 +284,16 @@
+@@ -263,6 +285,16 @@
          &self,
          ty: MediaStreamType,
      ) -> (Box<dyn MediaSocket>, MediaStreamId) {
@@ -1127,7 +1128,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let (id, socket) = GStreamerMediaStream::create_proxy(ty);
          (Box::new(socket), id)
      }
-@@ -284,24 +315,7 @@
+@@ -284,24 +316,7 @@
      }
  
      fn can_play_type(&self, media_type: &str) -> SupportsMediaType {
@@ -1153,7 +1154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      fn set_capture_mocking(&self, mock: bool) {
-@@ -341,6 +355,12 @@
+@@ -341,6 +356,12 @@
          id: MediaStreamId,
          sample_rate: f32,
      ) -> Result<Box<dyn AudioStreamReader + Send>, AudioSinkError> {
@@ -1166,7 +1167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let reader = audio_stream_reader::GStreamerAudioStreamReader::new(id, sample_rate)
              .map_err(AudioSinkError::Backend)?;
          Ok(Box::new(reader))
-@@ -388,3 +408,56 @@
+@@ -388,3 +409,56 @@
          }
      }
  }
@@ -2879,7 +2880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        // file's WebVTT track with `subtitleoverlay` and `textoverlay`, captions twice
 +        // over the page's, and on the Flatpak runtime's GStreamer (1.26) the overlay
 +        // turned frames from the VA decoder into green noise (a Reddit video served as an
-+        // MP4 with a WebVTT track, work.txt 2026-12-16).
++        // MP4 with a WebVTT track, 2026-12-16).
 +        let flags = pipeline.property_value("flags");
 +        if let Some(class) = glib::FlagsClass::with_type(flags.type_()) &&
 +            let Some(flags) = class
@@ -4130,7 +4131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/reading.rs b/servo-media-gstreamer/reading.rs
 --- a/servo-media-gstreamer/reading.rs
 +++ b/servo-media-gstreamer/reading.rs
-@@ -0,0 +1,846 @@
+@@ -0,0 +1,880 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -4173,7 +4174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +
 +use std::ops::Range;
 +use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-+use std::sync::{Arc, Mutex, MutexGuard};
++use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 +use std::time::{Duration, Instant};
 +
 +use glib::translate::{FromGlibPtrBorrow, IntoGlibPtr, ToGlibPtr};
@@ -4231,9 +4232,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +const MOST_AT_START: u64 = 1024 * 1024;
 +const MOST_AHEAD: u64 = 10 * 1024 * 1024;
 +
++/// The bytes there are at most of a file of which no copy is kept.
++const RING: u64 = 32 * 1024 * 1024;
++
++static ROOM: OnceLock<fn() -> u64> = OnceLock::new();
++
++/// How large a file may be for what has come of it to be kept beside the player, as it is asked
++/// when a file's size is known. (Any size may, where nobody says.) Of a larger one there is
++/// only a part in memory ([`RING`]).
++pub fn set_room_for_copies(room: fn() -> u64) {
++    let _ = ROOM.set(room);
++}
++
 +/// What is known of a player's file, and of those who read it.
 +#[derive(Default)]
 +pub(crate) struct Reading {
++    /// What makes the `downloadbuffer`, once it knows what the file is.
++    maker: Mutex<glib::WeakRef<gstreamer::Element>>,
 +    /// The server sends it only whole.
 +    has_no_ranges: AtomicBool,
 +    size: AtomicU64,
@@ -4363,6 +4378,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +
 +    pub(crate) fn set_size(&self, size: u64) {
 +        self.size.store(size, Ordering::Relaxed);
++        self.keep_no_copy_of_much();
++    }
++
++    /// (Nothing has come of the file before its size is known.) Without a copy it is read by way
++    /// of a buffer in memory that takes jumps too: from a plain stream a film in pieces
++    /// (fragmented MP4) could play from its start only.
++    fn keep_no_copy_of_much(&self) {
++        let maker = self.maker.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++        let size = self.size.load(Ordering::Relaxed);
++        if size > 0 &&
++            let Some(maker) = maker.upgrade() &&
++            (!maker.property::<bool>("download") || ROOM.get().is_some_and(|room| size > room()))
++        {
++            maker.set_property("download", false);
++            maker.set_property("ring-buffer-max-size", RING);
++        }
 +    }
 +
 +    fn download(&self) -> MutexGuard<'_, Download> {
@@ -4544,6 +4575,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                watch_what_comes(&sink, reading);
 +                watch_who_reads(&source, reading);
 +            }
++        },
++        Some("urisourcebin") => {
++            *reading.maker.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = element.downgrade();
++            reading.keep_no_copy_of_much();
 +        },
 +        Some("matroskademux") => hide_length(element, reading),
 +        Some("parsebin") => {

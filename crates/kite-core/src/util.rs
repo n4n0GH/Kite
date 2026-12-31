@@ -592,6 +592,27 @@ fn runtime_dir() -> std::path::PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir)
 }
 
+/// A folder in the computer's memory, for what must leave no trace on a disk. The one for
+/// shared memory first: there is room for more than in the runtime directory, which the
+/// whole session needs. None where there is none.
+pub fn memory_dir() -> Option<std::path::PathBuf> {
+    let places = [std::path::PathBuf::from("/dev/shm"), runtime_dir(), std::env::temp_dir()];
+    places.into_iter().find(|place| is_in_memory(place))
+}
+
+/// Whether what is written there stays in memory, and can be written at all.
+fn is_in_memory(folder: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else { return false };
+    // SAFETY: a name that ends in a zero, and a struct of plain numbers that the system fills in.
+    let (told, about, open) = unsafe {
+        let mut about: libc::statfs = std::mem::zeroed();
+        let told = libc::statfs(name.as_ptr(), &mut about);
+        (told, about, libc::access(name.as_ptr(), libc::W_OK | libc::X_OK))
+    };
+    told == 0 && open == 0 && about.f_type == libc::TMPFS_MAGIC
+}
+
 fn temp_dir_once(once: &'static std::sync::OnceLock<std::path::PathBuf>, base: std::path::PathBuf) -> std::io::Result<&'static std::path::Path> {
     if let Some(d) = once.get() {
         return Ok(d);
