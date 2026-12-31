@@ -1164,6 +1164,9 @@ pub mod qobject {
         #[cxx_name = "takeFileAsDataUrl"]
         fn take_file_as_data_url(self: &Browser, path: &QString) -> QString;
         #[qinvokable]
+        #[cxx_name = "isRecordable"]
+        fn is_recordable(self: &Browser, url: &QString) -> bool;
+        #[qinvokable]
         #[cxx_name = "hostOf"]
         fn host_of(self: &Browser, url: &QString) -> QString;
         #[qinvokable]
@@ -3757,6 +3760,9 @@ impl qobject::Browser {
     }
     fn shown_url(&self, url: &QString) -> QString {
         q(kite_core::shown::shown_url(&url.to_string()))
+    }
+    fn is_recordable(&self, url: &QString) -> bool {
+        kite_core::history::is_recordable(&url.to_string())
     }
     fn host_of(&self, url: &QString) -> QString {
         q(kite_core::util::host_of(&url.to_string()))

@@ -456,7 +456,9 @@ suggestions. Downloads are listed until the last private window closes, never sa
 (the files themselves stay). What their sites store, and what is kept of a video while it plays,
 is in the computer's memory and never written to a disk; the same goes for the whole profile of
 `kite --private`. Their start page and address bar show only the tiles and bookmarks
-you added, unless Settings → Privacy says to show pages from the history there too. Only extensions allowed there run or see anything (below). Things
+you added, unless Settings → Privacy says to show pages from the history there too. Reopen Closed Tab
+brings back what was closed in the same private window, for as long as that is open. Only extensions
+allowed there run or see anything (below). Things
 done on purpose are kept: bookmarks, site settings and
 content blocker exceptions. A private window's bars and title bar are purple, to tell it from the
 others (Settings → Privacy turns that off). On KDE Plasma (KWin 6.4 or later) private windows are

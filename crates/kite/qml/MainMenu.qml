@@ -13,7 +13,7 @@ QQC2.Menu {
     property var closedWindows: []
     // Not closed by presses on the menu button, which toggles it.
     closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutsideParent
-    onAboutToShow: { closedTabs = JSON.parse(Browser.closedTabs()); closedWindows = JSON.parse(Browser.closedWindows()) }
+    onAboutToShow: { closedTabs = win.closedTabs(); closedWindows = JSON.parse(Browser.closedWindows()) }
 
     QQC2.MenuItem { text: "New Tab"; icon.name: "tab-new"; onTriggered: win.newTab() }
     QQC2.MenuItem { text: "New Window"; icon.name: "window-new"; onTriggered: app.newWindow() }

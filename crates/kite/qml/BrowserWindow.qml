@@ -920,7 +920,7 @@ QQC2.ApplicationWindow {
             t.view.askToLeave(ok => { if (ok) closeTab(indexOfTab(tabId), false, true) })
             return
         }
-        if (t && !privateMode && !moved) Browser.pushClosedTab(JSON.stringify(t.saveState()))
+        if (t && !moved) noteClosedTab(t.saveState())
         // (The page that fills the screen goes: no other is to be left there without the bars.)
         if (t && t === fullScreenTab) exitContentFullScreen(false)
         const id = tabModel.get(index).tabId
@@ -1104,8 +1104,22 @@ QQC2.ApplicationWindow {
         setCurrentIndex(indexOfTab(ids[(at + step + ids.length) % ids.length]))
     }
 
+    // The tabs closed in this private window, the last one first: only it knows them, and they
+    // go with it. (What is closed in ordinary windows is in the session, for all of them.)
+    property var closedInPrivate: []
+    function noteClosedTab(saved) {
+        if (!privateMode) Browser.pushClosedTab(JSON.stringify(saved))
+        else if (Browser.isRecordable(saved.url)) closedInPrivate = [Object.assign(saved, {closedAt: Date.now()})].concat(closedInPrivate).slice(0, 25)
+    }
+    function closedTabs() { return privateMode ? closedInPrivate : JSON.parse(Browser.closedTabs()) }
+    function takeClosedTab(i) {
+        if (!privateMode) return JSON.parse(Browser.popClosedTab(i))
+        const saved = closedInPrivate[i]
+        closedInPrivate = closedInPrivate.filter(t => t !== saved)
+        return saved
+    }
     function reopenClosedTab(i) {
-        const saved = JSON.parse(Browser.popClosedTab(i || 0))
+        const saved = takeClosedTab(i || 0)
         if (saved && saved.url) { const t = openTab(saved.url, {background: false, pinned: saved.pinned, container: saved.container}); return t }
         return null
     }

@@ -693,6 +693,11 @@ QtObject {
         return newWindow({tabs: saved.tabs, current: saved.current, saved: saved, geometry: saved.geometry, maximized: saved.maximized})
     }
 
+    // What was closed in private windows, which only they know, from `since` on (ms; 0: all).
+    function forgetClosedInPrivate(since) {
+        for (const w of windows) w.closedInPrivate = w.closedInPrivate.filter(t => t.closedAt < since)
+    }
+
     // The windows a session is made of: no private ones, no popups of extensions.
     function sessionWindows() { return windows.filter(w => !w.privateMode && !w.popupType) }
 
@@ -1648,7 +1653,8 @@ QtObject {
             }
             const tab = JSON.parse(Browser.popClosedTab(a.tab))
             if (!tab || !tab.url) throw new Error("Could not restore object using ID")
-            return {lastModified: a.lastModified, tab: currentWindowFor().restoreTab(tab).extInfo()}
+            // (It was closed in an ordinary window, and goes on in one.)
+            return {lastModified: a.lastModified, tab: browserWindowFor({privateMode: false}).restoreTab(tab).extInfo()}
         }
         case "clipboard.setImageData": return null
         case "identity.launchWebAuthFlow":

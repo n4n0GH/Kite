@@ -2166,6 +2166,7 @@ ManagerWindow {
                         const s = [now - 3600000, new Date().setHours(0, 0, 0, 0), now - 7 * 86400000, 0][since.currentIndex]
                         const what = {history: cHistory.checked, cookies: cCookies.checked, cache: cCache.checked, downloads: cDownloads.checked, closedTabs: cClosed.checked}
                         Browser.clearPrivateData(JSON.stringify(Object.assign({since: s}, what)))
+                        if (what.closedTabs) w.app.forgetClosedInPrivate(s)
                         w.setNow("privacy.clearRecent", Object.assign({range: clearForm.ranges[since.currentIndex]}, what))
                         w.notice("Browsing data cleared")
                     }
