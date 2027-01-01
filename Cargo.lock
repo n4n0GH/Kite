@@ -4499,7 +4499,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kite"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "anyhow",
  "backtrace",
@@ -4529,7 +4529,7 @@ dependencies = [
 
 [[package]]
 name = "kite-bus"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "futures-util",
  "log",
@@ -4540,7 +4540,7 @@ dependencies = [
 
 [[package]]
 name = "kite-core"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "adblock",
  "ammonia",
@@ -4634,7 +4634,7 @@ dependencies = [
 
 [[package]]
 name = "kweb"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "cookie 0.18.3",
  "dpi",
@@ -4687,7 +4687,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-access"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "serde",
  "unicode-segmentation",
@@ -4695,7 +4695,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-bridge"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "libc",
  "log",
@@ -4707,7 +4707,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-capture"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "gstreamer",
  "gstreamer-app",
@@ -4723,7 +4723,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-codecs"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "env_logger",
  "gstreamer",
@@ -4736,7 +4736,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-dictation"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "cc",
  "kweb-bridge",
@@ -4746,11 +4746,11 @@ dependencies = [
 
 [[package]]
 name = "kweb-editing"
-version = "1.1.17"
+version = "1.1.18"
 
 [[package]]
 name = "kweb-eme"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -4765,7 +4765,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-files"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "kweb-bridge",
  "libc",
@@ -4774,7 +4774,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-gamepad"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "kweb-bridge",
  "libc",
@@ -4783,7 +4783,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-mse"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "cc",
  "glib",
@@ -4797,7 +4797,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-print"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "euclid",
  "image",
@@ -4811,7 +4811,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-push"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -4829,7 +4829,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-rtc"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "env_logger",
  "gstreamer",
@@ -4852,14 +4852,14 @@ dependencies = [
 
 [[package]]
 name = "kweb-sandbox"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "kweb-sound"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "glib",
  "gstreamer",
@@ -4874,7 +4874,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-speech"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "kweb-bridge",
  "serde",
@@ -4882,7 +4882,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-spelling"
-version = "1.1.17"
+version = "1.1.18"
 dependencies = [
  "encoding_rs",
  "kweb-bridge",

@@ -36,6 +36,15 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.18" date="2027-01-01">
+      <description>
+        <p>Privacy fixes: private windows leave nothing on the disk, and Reopen Closed Tab in one brings back only tabs closed in it. A page can no longer make Kite fetch a picture past the blocker and the proxy.</p>
+        <p>YouTube videos no longer stop after half a minute when you are not signed in. And a site that Kite gives another browser's name no longer passes that name on to the site it leads to.</p>
+        <p>Extensions work better with kweb: they see and change its cookies, and what they put into a page runs before the page's own scripts, as uBlock Origin needs it.</p>
+        <p>Child profiles have no private windows any more, and a child kept from Mozilla's add-on site can't get add-on files from it either.</p>
+        <p>Sound and video play on after Back in kweb, and bookmarks in folders of the bookmarks bar open on a click again. The AppImage decodes video on the graphics card.</p>
+      </description>
+    </release>
     <release version="1.1.17" date="2026-12-31">
       <description>
         <p>Plasma's media controls no longer go online for the picture of what you play: Kite downloads it for them. In kweb they work with every player now, embedded videos included.</p>
