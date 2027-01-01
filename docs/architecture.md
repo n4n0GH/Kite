@@ -352,6 +352,8 @@ the sealed files go as well. Tests never reach the real wallet: `KITE_TEST_WALLE
 | Twinned `FormLayout`s line up a turn of the event loop late | So a settings page (`PageColumn`) is shown only once that's done, or its rows jump |
 | QtWebEngine finds spelling dictionaries by file name | Distributions name them `en_US.bdic`; `util::resolve_spell_languages` turns "en-US" into that |
 | Qt can't remove a request header, only empty it | Client hints are emptied when Kite poses as another browser, only the ones Chromium added |
+| A page load keeps the headers of its first request through all its redirects | With the user agent for one site (Google's sign-in, YouTube, one chosen in Site Settings) it told the next site the wrong one, while its page said another. `Main.beginsAnew` has the load begin anew where the name changes, in tabs and pop-up windows, before anything is asked of the new address |
+| YouTube stops videos for visitors it doesn't know if the browser isn't the one it says | QtWebEngine's user agent without "QtWebEngine/…" reads as Chrome's, and YouTube's check finds out that it isn't. YouTube's pages and all they load are given the full one (`ffi.rs`, `user_agent_for`; `js/identity.js`), `web.ownNameOnYouTube` |
 | `frame.runJavaScript` needs a callback | Qt doesn't run it otherwise; pass `() => {}` |
 | `Array.prototype.flatMap` doesn't exist in Qt's JavaScript | Use `reduce` and `concat` |
 | A `.js` import named `Keys` hides the attached `Keys` | Pick another name for the import |

@@ -1914,6 +1914,8 @@ ManagerWindow {
             Form {
                 Check { Kirigami.FormData.label: "Identity:"; text: "Appear as Firefox when signing in to Google"; key: "web.googleSignIn" }
                 Hint { text: "Google refuses to sign you in with browsers it doesn't know. This only applies on accounts.google.com, and only tells that site Kite is Firefox. What Kite tells other sites it is, the user agent, is chosen in Browsing settings." }
+                Check { text: "Use QtWebEngine's own name on YouTube"; key: "web.ownNameOnYouTube" }
+                Hint { text: "To other sites, pages shown with QtWebEngine say they are in Chrome. YouTube tests that, and stops videos after a while when you are not signed in. On: YouTube, and its videos in other sites' pages, are told QtWebEngine." }
                 Check { text: "Let pages connect to other browsers directly (WebRTC)"; key: "privacy.webrtc" }
                 Hint { text: "For calls, and for sending files straight from one browser to another. The other side learns your public address, and such connections go past a proxy. Holds for pages shown by kweb, from the next one loaded." }
                 Check { text: "Hide local network addresses from WebRTC"; key: "privacy.webrtcPublicOnly" }

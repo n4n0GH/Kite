@@ -81,6 +81,7 @@ pub fn defaults() -> Map<String, Value> {
         "web.languages": "",                  // the languages pages are asked for ("de, en-US, en"); "" = the system's
         // Google's sign-in refuses Kite unless it appears as Firefox there.
         "web.googleSignIn": true,
+        "web.ownNameOnYouTube": true,
         "devtools.place": "right",             // "right" | "bottom" | "window"
         "devtools.width": 520,
         "devtools.height": 320,

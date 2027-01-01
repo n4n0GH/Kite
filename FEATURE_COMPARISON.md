@@ -101,7 +101,7 @@ ship changes every four weeks, so check the newest versions before relying on a 
 | Do Not Track | ✅ | ✅ | ⚠️ | Firefox removed the setting in favour of GPC. |
 | Remove tracking parameters from URLs | ✅ | ❌ | ✅ | Firefox: in strict tracking protection. |
 | Block link click pings | ✅ | ❌ | ✅ | Firefox doesn't send them by default. |
-| Generic user agent (no engine token) | ✅ | ✅ | ✅ | Kite drops QtWebEngine's rare token. |
+| Generic user agent (no engine token) | ✅ | ✅ | ✅ | Kite drops QtWebEngine's rare token, except on YouTube, which would stop videos for it. |
 | Choose the user agent, for all sites or one | ✅ | ⚠️ | ⚠️ | Kite: common browsers or your own, in Settings and Site Settings; pages see the same, without client hints. Chrome: a command-line flag or an extension. Firefox: `about:config` for all sites, an extension per site. |
 | Fingerprinting protection | ✅ | ⚠️ | ✅ | Kite: canvas/WebGL/audio noise and generic hardware, turned on per site. Firefox: known fingerprinters blocked, more in strict mode. Chrome: limited. |
 | WebRTC local IP protection | ✅ | ⚠️ | ✅ | Chrome hides local IPs with mDNS; no setting. |

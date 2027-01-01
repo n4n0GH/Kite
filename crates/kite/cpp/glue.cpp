@@ -67,7 +67,7 @@ KiteBuf kite_intercept(const char *url, const char *firstParty, const char *init
 void kite_cookie_event(const char *json, int removed, int initial);
 int kite_rpc(const char *url, const char *initiator, int inPrivate, const unsigned char *body, size_t bodyLen, quint64 job, int *status, KiteBuf *out);
 void kite_rpc_job_gone(quint64 job);
-KiteBuf kite_user_agent_for(const char *url);
+KiteBuf kite_user_agent_for(const char *url, const char *first_party, const char *initiator, const char *rtype);
 bool kite_do_not_track();
 bool kite_gpc();
 KiteBuf kite_accept_language();
@@ -343,11 +343,11 @@ public:
         }
         // An empty Referer set here removes the request's referrer.
         if (!kite_send_referer()) info.setHttpHeader("Referer", QByteArray());
-        // Make addons.mozilla.org treat Kite as Firefox.
+        // Another name than the profile's, for some sites.
         {
-            QByteArray ua = takeBuf(kite_user_agent_for(url.constData()));
-            if (!ua.isEmpty()) {
-                info.setHttpHeader("User-Agent", ua);
+            QByteArray ua = takeBuf(kite_user_agent_for(url.constData(), fp.constData(), ini.constData(), resourceTypeName(info.resourceType())));
+            if (!ua.isEmpty()) info.setHttpHeader("User-Agent", ua);
+            if (!ua.isEmpty() && !ua.contains("QtWebEngine/")) {
                 // The browser it says it is has none of Chromium's client hints. Qt can't
                 // take a header out, only empty it, so only those Chromium added are
                 // emptied (by default three; more for a site that asked for them), not

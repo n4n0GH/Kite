@@ -893,6 +893,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "pluginFile"]
         fn plugin_file(self: &Browser, path: &QString) -> QString;
+        /// The user agent a page load in a tab goes by, "" for the profile's (ffi::page_user_agent).
+        #[qinvokable]
+        #[cxx_name = "pageUserAgent"]
+        fn page_user_agent(self: &Browser, url: &QString) -> QString;
         /// Where a page load in a tab should go instead, "block", or "" (ffi::page_load_redirect).
         #[qinvokable]
         #[cxx_name = "pageLoadRedirect"]
@@ -1258,8 +1262,10 @@ fn js(v: &Value) -> QString {
 }
 
 /// The page script making pages see `ua` as their user agent (identity.js).
-fn identity_script(ua: &str) -> QString {
-    q(include_str!("js/identity.js").replace("__KITE_UA__", &Value::String(ua.to_owned()).to_string()))
+/// `only`: whose pages, of those it is put into (see there), or "".
+fn identity_script(ua: &str, only: &str) -> QString {
+    let text = |s: &str| Value::String(s.to_owned()).to_string();
+    q(include_str!("js/identity.js").replace("__KITE_UA__", &text(ua)).replace("__KITE_ONLY__", &text(only)))
 }
 fn parse(s: &QString) -> Value {
     serde_json::from_str(&s.to_string()).unwrap_or(Value::Null)
@@ -1488,7 +1494,7 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "privacy.speechRecognition" => crate::kwebview::speech_recognition_changed(),
         "privacy.push" => crate::push::setting_changed(),
         // ("web.userAgent" counts in kweb from the next start, and so for this as well.)
-        k if k.starts_with("privacy.") || k == "engine.kwebOwnNameOnYouTube" || k == "web.autoplay" => a.privacy.apply(k, v),
+        k if k.starts_with("privacy.") || matches!(k, "engine.kwebOwnNameOnYouTube" | "web.ownNameOnYouTube" | "web.autoplay") => a.privacy.apply(k, v),
         _ => {}
     }
 }
@@ -2400,11 +2406,14 @@ impl qobject::Browser {
         q(kite_core::util::system_languages().join(", "))
     }
     fn global_identity_script(&self) -> QString {
-        crate::ffi::global_user_agent().map(|ua| identity_script(&ua)).unwrap_or_default()
+        crate::ffi::global_user_agent()
+            .map(|ua| identity_script(&ua, ""))
+            .or_else(|| app().privacy.youtube_user_agent().map(|ua| identity_script(&ua, "YOUTUBE")))
+            .unwrap_or_default()
     }
     fn site_identity_script(&self, host: &QString) -> QString {
         match app().privacy.site_user_agent(&host.to_string()) {
-            Some(ua) => identity_script(&ua),
+            Some(ua) => identity_script(&ua, ""),
             None => QString::default(),
         }
     }
@@ -3055,6 +3064,9 @@ impl qobject::Browser {
         }))
     }
 
+    fn page_user_agent(&self, url: &QString) -> QString {
+        q(crate::ffi::page_user_agent(&url.to_string()))
+    }
     fn page_load_redirect(&self, url: &QString, in_private: bool, tab_id: i32, redirect_here: bool) -> QString {
         q(crate::ffi::page_load_redirect(&url.to_string(), in_private, tab_id as i64, redirect_here))
     }
@@ -3164,7 +3176,7 @@ impl qobject::Browser {
     }
 
     fn google_sign_in_script(&self) -> QString {
-        identity_script(&kite_core::util::firefox_user_agent_now())
+        identity_script(&kite_core::util::firefox_user_agent_now(), "SIGN_IN")
     }
 
     fn hide_window_from_capture(&self) {

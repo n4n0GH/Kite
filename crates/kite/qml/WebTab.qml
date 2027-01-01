@@ -947,6 +947,7 @@ Item {
     onSoundMutedChanged: { window.setTabProperty(tabId, "muted", soundMuted); sendUpdate({mutedInfo: {muted: soundMuted}}) }
     // Redirects in a row (extensions could keep sending a page back and forth).
     property int redirectHops: 0
+    property var loadGoesBy: undefined // (app.beginsAnew)
     // Load what it's waiting to load, now that it's being looked at.
     function wake() {
         if (pendingUrl !== "") { const u = pendingUrl; load(u) }
@@ -1532,7 +1533,7 @@ Item {
                     const u = info.url.toString()
                     wt.urlBefore = ""
                     // (Not on failing: a rejected load counts as that.)
-                    if (info.status === WebEngineView.LoadSucceededStatus) wt.redirectHops = 0
+                    if (info.status === WebEngineView.LoadSucceededStatus) { wt.redirectHops = 0; wt.loadGoesBy = undefined }
                     switch (info.status) {
                     case WebEngineView.LoadStartedStatus:
                         wt.pageStarted(u)
@@ -1629,6 +1630,11 @@ Item {
                         // It is still told which tab the load is in, for extensions.)
                         if (!request.isMainFrame) return
                         const here = !(request.hasFormData || request.navigationType === WebEngineNavigationRequest.BackForwardNavigation || wt.redirectHops > 5)
+                        if (wt.app.beginsAnew(wt, request)) {
+                            request.reject()
+                            Qt.callLater(() => { web.url = u })
+                            return
+                        }
                         const to = Browser.pageLoadRedirect(u, wt.window.privateMode, wt.tabId, here)
                         if (to === "") return
                         request.reject()

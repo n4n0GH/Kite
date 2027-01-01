@@ -83,10 +83,18 @@ Window {
                     Qt.callLater(() => { view.url = handler })
                     return
                 }
-                if (!Browser.isExternalUrl(u)) return
+                if (!Browser.isExternalUrl(u)) {
+                    if (!request.isMainFrame || !w.app.beginsAnew(view, request)) return
+                    request.reject()
+                    Qt.callLater(() => { view.url = u })
+                    return
+                }
                 request.reject()
                 if (request.navigationType === WebEngineNavigationRequest.LinkClickedNavigation) w.externalPrompt = u
             }
+            property int redirectHops: 0
+            property var loadGoesBy: undefined // (app.beginsAnew)
+            onLoadingChanged: info => { if (info.status === WebEngineView.LoadSucceededStatus) { redirectHops = 0; loadGoesBy = undefined } }
             Layout.fillWidth: true
             Layout.fillHeight: true
             profile: w.profile

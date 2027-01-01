@@ -318,6 +318,8 @@ pub struct Privacy {
     pub site_user_agents: std::sync::RwLock<std::collections::HashMap<String, String>>,
     /// "engine.kwebOwnNameOnYouTube": kweb goes by its engine's name on YouTube.
     pub own_name_on_youtube: AtomicBool,
+    /// "web.ownNameOnYouTube": QtWebEngine does.
+    pub qtwebengine_on_youtube: AtomicBool,
     /// "web.userAgent" is Kite's own, so that kweb says it is Firefox.
     pub own_user_agent: AtomicBool,
     /// QtWebEngine's own user agent, naming it (set from QML once known).
@@ -328,12 +330,13 @@ pub struct Privacy {
 }
 
 impl Privacy {
-    pub const KEYS: [&'static str; 7] = [
+    pub const KEYS: [&'static str; 8] = [
         "privacy.globalPrivacyControl",
         "privacy.stripTrackingParams",
         "privacy.httpsOnly",
         "privacy.siteCookieRules",
         "engine.kwebOwnNameOnYouTube",
+        "web.ownNameOnYouTube",
         "web.userAgent",
         "web.autoplay",
     ];
@@ -347,6 +350,7 @@ impl Privacy {
             "privacy.httpsOnly" => self.https_only.store(on, Relaxed),
             "privacy.siteCookieRules" => self.site_cookie_rules.store(on, Relaxed),
             "engine.kwebOwnNameOnYouTube" => self.own_name_on_youtube.store(on, Relaxed),
+            "web.ownNameOnYouTube" => self.qtwebengine_on_youtube.store(on, Relaxed),
             "web.autoplay" => self.autoplay.store(autoplay_rule(v.as_str().unwrap_or("")), Relaxed),
             "web.userAgent" => {
                 let chosen = v.as_str().unwrap_or("").trim();
@@ -438,6 +442,12 @@ impl Privacy {
         let chosen = self.site_user_agents.read().unwrap_or_else(|e| e.into_inner()).get(host)?.clone();
         let ua = kite_core::util::resolve_user_agent(&chosen, &self.qtwebengine_user_agent.read().unwrap_or_else(|e| e.into_inner()));
         (!ua.is_empty()).then_some(ua)
+    }
+
+    /// QtWebEngine's own name, if that is what YouTube is to hear (see `kite_core::util::is_youtube`).
+    pub fn youtube_user_agent(&self) -> Option<String> {
+        let own = self.qtwebengine_user_agent.read().unwrap_or_else(|e| e.into_inner()).clone();
+        (self.qtwebengine_on_youtube.load(Relaxed) && !own.is_empty()).then_some(own)
     }
 
     /// The cookie rule for `host` (or the closest parent domain with one):

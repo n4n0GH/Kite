@@ -482,7 +482,7 @@ QtObject {
                 app.liveSettings = o
             }
             if (app.profileKeys.includes(key)) for (const p of app.allProfiles()) app.applyProfileSettings(p)
-            if (["web.doNotTrack", "privacy.globalPrivacyControl", "privacy.antiFingerprinting", "web.googleSignIn", "web.localStorage", "web.userAgent", "web.unblockContextMenu", "web.unblockSelection"].includes(key)) app.installUserScripts()
+            if (["web.doNotTrack", "privacy.globalPrivacyControl", "privacy.antiFingerprinting", "web.googleSignIn", "web.ownNameOnYouTube", "web.localStorage", "web.userAgent", "web.unblockContextMenu", "web.unblockSelection"].includes(key)) app.installUserScripts()
             // (As the switch in Settings does; the welcome page's levels change it too.)
             if (key === "engine.kwebExtensions") app.installUserScripts()
             if (key === "adblock.subscriptions" || key === "adblock.customRules") adblockRebuild.restart()
@@ -539,6 +539,23 @@ QtObject {
         p.spellCheckEnabled = setting("web.spellcheck")
         // (As the dictionaries are named, e.g. en_US for "en-US"; util.rs.)
         p.spellCheckLanguages = JSON.parse(Browser.spellCheckLanguages())
+    }
+
+    // Whether a page load has to begin anew where it is redirected to, as Kite goes by another
+    // name there than where it began (Google's sign-in, YouTube, a site given one of its own):
+    // QtWebEngine keeps the headers of a load's first request to its end. (Nothing has been
+    // asked of the new address yet.) `host`, who has the page, keeps the name it began with
+    // ("": the profile's) and how often in a row it went elsewhere.
+    function beginsAnew(host, request) {
+        const name = Browser.pageUserAgent(request.url.toString())
+        if (request.navigationType !== WebEngineNavigationRequest.RedirectNavigation || host.loadGoesBy === undefined) {
+            host.loadGoesBy = name
+            return false
+        }
+        if (name === host.loadGoesBy || request.hasFormData || host.redirectHops > 5) return false
+        host.loadGoesBy = undefined
+        host.redirectHops++
+        return true
     }
 
     // (`privates`: of the private windows', the list its downloads go into.)
@@ -1148,6 +1165,7 @@ QtObject {
             // WebTab.qml.)
             // Another browser's user agent chosen for all sites: pages see it too, in
             // all their frames, before their scripts (a site's own comes after it, so wins).
+            // Without one, YouTube's pages see QtWebEngine's own name.
             const identity = Browser.globalIdentityScript()
             if (identity) wanted.push({name: "kite:ua", worldId: 0, runsOnSubFrames: true, injectionPoint: 0, sourceCode: identity})
             for (const s of sites) wanted.push(s)

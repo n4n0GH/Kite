@@ -1273,37 +1273,54 @@ pub extern "C" fn kite_cookie_policy() -> std::ffi::c_int {
     crate::ffi::guard("kite_cookie_policy", || app().cookie_policy.load(std::sync::atomic::Ordering::Relaxed) as std::ffi::c_int)
 }
 
-/// Should this user agent override apply: the one chosen for the site (Site
-/// Settings), else AMO sees Kite as Firefox so it offers "Add to Firefox"
-/// buttons that lead to .xpi files (and Google's sign-in), else another
-/// browser's chosen for all sites (Settings → Browsing). Kite's own, with or
-/// without "QtWebEngine", is the profile's and needs none.
+/// The user agent a request of QtWebEngine's goes out with, if not the profile's. `first_party`:
+/// the site of the page it is for, `initiator`: who asks, `rtype`: as [`kite_intercept`]'s.
 #[no_mangle]
-pub unsafe extern "C" fn kite_user_agent_for(url: *const c_char) -> KiteBuf {
+pub unsafe extern "C" fn kite_user_agent_for(url: *const c_char, first_party: *const c_char, initiator: *const c_char, rtype: *const c_char) -> KiteBuf {
     crate::ffi::guard("kite_user_agent_for", || {
-        // SAFETY: `url` is null or a NUL-terminated string C++ keeps for the call.
-        unsafe {
-            let url = s(&url);
-            if url.starts_with("http") {
-                if let Some(ua) = app().privacy.site_user_agent(&kite_core::util::host_of(url)) {
-                    return KiteBuf::from_vec(ua.into_bytes());
-                }
-            }
-            let spoof = app().shared.settings().get_bool("extensions.amoSpoofFirefox");
-            if spoof && kite_core::util::host_of(url) == "addons.mozilla.org" {
-                return KiteBuf::from_vec(kite_core::webext::amo::USER_AGENT.as_bytes().to_vec());
-            }
-            if kite_core::util::is_google_sign_in(url) && app().shared.settings().get_bool("web.googleSignIn") {
-                return KiteBuf::from_vec(kite_core::util::firefox_user_agent_now().into_bytes());
-            }
-            if url.starts_with("http") {
-                if let Some(ua) = global_user_agent() {
-                    return KiteBuf::from_vec(ua.into_bytes());
-                }
-            }
-            KiteBuf::empty()
-        }
+        // SAFETY: each is null or a NUL-terminated string C++ keeps for the call.
+        let (url, first_party, initiator, rtype) = unsafe { (s(&url), s(&first_party), s(&initiator), s(&rtype)) };
+        user_agent_for(url, first_party, initiator, rtype).map_or_else(KiteBuf::empty, |ua| KiteBuf::from_vec(ua.into_bytes()))
     })
+}
+
+/// The one chosen for the site (Site Settings), else AMO sees Kite as Firefox so it offers
+/// "Add to Firefox" buttons that lead to .xpi files, and so does Google's sign-in, else
+/// another browser's chosen for all sites (Settings → Browsing), else QtWebEngine's own name
+/// on YouTube. Kite's own is the profile's and needs none.
+fn user_agent_for(url: &str, first_party: &str, initiator: &str, rtype: &str) -> Option<String> {
+    if !url.starts_with("http") {
+        return None;
+    }
+    let a = app();
+    let host = kite_core::util::host_of(url);
+    if let Some(ua) = a.privacy.site_user_agent(&host) {
+        return Some(ua);
+    }
+    if host == "addons.mozilla.org" && a.shared.settings().get_bool("extensions.amoSpoofFirefox") {
+        return Some(kite_core::webext::amo::USER_AGENT.to_owned());
+    }
+    // (Not its frames in other sites' pages, which nobody signs in to: YouTube's lead back
+    // to YouTube, which then heard of another browser than its page was shown by. The pages
+    // are told the same: identity.js.)
+    let google_s = rtype == "mainFrame" || kite_core::util::is_google(&kite_core::util::host_of(first_party));
+    if google_s && kite_core::util::is_google_sign_in(url) && a.shared.settings().get_bool("web.googleSignIn") {
+        return Some(kite_core::util::firefox_user_agent_now());
+    }
+    if let Some(ua) = global_user_agent() {
+        return Some(ua);
+    }
+    // (And what its pages have from other hosts: its films, and frames of Google's that lead
+    // back to it.)
+    let for_youtube = || [first_party, initiator].iter().any(|of| kite_core::util::is_youtube(&kite_core::util::host_of(of)));
+    let youtube_s = kite_core::util::is_youtube(&host) || rtype != "mainFrame" && host != "accounts.youtube.com" && for_youtube();
+    youtube_s.then(|| a.privacy.youtube_user_agent()).flatten()
+}
+
+/// The name a page load in a tab goes by, "" for the profile's: for a load that is redirected
+/// to where it is to be another (WebTab.qml).
+pub fn page_user_agent(url: &str) -> String {
+    user_agent_for(url, url, "", "mainFrame").unwrap_or_default()
 }
 
 /// Another browser's user agent chosen for all sites ("web.userAgent"), if one is, for

@@ -565,9 +565,10 @@ pub fn resolve_kweb_user_agent(chosen: &str, servo: &str) -> String {
 }
 
 /// Is this one of YouTube's hosts, its players for other sites (`youtube-nocookie.com`)
-/// among them? YouTube refuses a browser that says it is Firefox and isn't quite: kweb got
-/// no subtitles there, and signed-out visitors' videos ended after some 45 seconds. One
-/// that goes by a name of its own it takes as it is. (Not `accounts.youtube.com`, a step
+/// among them? YouTube refuses a browser that says it is another and isn't quite: as Firefox
+/// kweb got no subtitles there, and signed-out visitors' videos ended after some 45 seconds,
+/// in QtWebEngine too, when its name left "QtWebEngine" out. One that goes by a name of its
+/// own it takes as it is. (Not `accounts.youtube.com`, a step
 /// of Google's sign-in, which should see the browser the steps before it saw.)
 pub fn is_youtube(host: &str) -> bool {
     let host = host.trim_end_matches('.');
@@ -575,6 +576,11 @@ pub fn is_youtube(host: &str) -> bool {
         && ["youtube.com", "youtube-nocookie.com", "youtu.be"]
             .iter()
             .any(|site| host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+}
+
+/// Is this host one of google.com's?
+pub fn is_google(host: &str) -> bool {
+    host.strip_suffix("google.com").is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 /// Is this where Google signs people in? It refuses browsers it doesn't know.
@@ -676,6 +682,16 @@ mod display_url_tests {
 
 #[cfg(test)]
 mod youtube_tests {
+    #[test]
+    fn googles_hosts_by_their_ends() {
+        for host in ["google.com", "accounts.google.com", "mail.google.com"] {
+            assert!(super::is_google(host), "{host}");
+        }
+        for host in ["", "notgoogle.com", "google.com.example", "google.example", "youtube.com"] {
+            assert!(!super::is_google(host), "{host}");
+        }
+    }
+
     #[test]
     fn its_hosts_and_players() {
         for host in ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "www.youtube-nocookie.com", "youtu.be"] {

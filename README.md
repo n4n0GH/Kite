@@ -539,7 +539,9 @@ against.
   both do. On Wayland its window only stays on top under KDE Plasma, which is asked to keep it
   there.
 * Google refuses to sign in browsers it doesn't know, so on `accounts.google.com` alone Kite appears as
-  Firefox (Settings → Privacy, on by default).
+  Firefox (Settings → Privacy, on by default). YouTube stops videos after a while for visitors who are not
+  signed in if a browser isn't the one it says it is, so there Kite goes by its engine's own name
+  (Settings → Privacy for QtWebEngine, Settings → Web Engine for kweb, both on by default).
 * kweb is experimental: some sites refuse it or show it wrongly. QtWebEngine stays the default.
 * Push messages (kweb) come through the desktop's own service, UnifiedPush: on Plasma, choose one in
   System Settings → Push Notifications. Without it sites are told that it can't be done. What comes
