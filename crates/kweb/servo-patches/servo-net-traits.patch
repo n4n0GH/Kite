@@ -444,6 +444,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/cookie_watch.rs b/servo-net-traits/cookie_watch.rs
+--- a/servo-net-traits/cookie_watch.rs
++++ b/servo-net-traits/cookie_watch.rs
+@@ -0,0 +1,39 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The embedder hears of every cookie that comes or goes, for the extensions that ask
++//! for it (`cookies.onChanged`). Not of those of private browsing. In the process that has the
++//! jars, which is the embedder's own.
++
++use std::sync::OnceLock;
++
++use crate::CookieListing;
++
++pub struct CookieNews {
++    /// Whose jar: a container's name, or "" for what is in none.
++    pub container: String,
++    pub cookie: CookieListing,
++    pub removed: bool,
++    /// As the WebExtension API names it: "explicit", "overwrite", "expired" or "evicted".
++    pub cause: &'static str,
++}
++
++type Watcher = Box<dyn Fn(CookieNews) + Send + Sync>;
++
++static WATCHER: OnceLock<Watcher> = OnceLock::new();
++
++/// Who is told, from now on. It is called with the jar locked: it may only pass the news on.
++pub fn set(watcher: Watcher) {
++    let _ = WATCHER.set(watcher);
++}
++
++pub fn is_watched() -> bool {
++    WATCHER.get().is_some()
++}
++
++pub fn tell(news: CookieNews) {
++    if let Some(watcher) = WATCHER.get() {
++        watcher(news);
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/filemanager_thread.rs b/servo-net-traits/filemanager_thread.rs
 --- a/servo-net-traits/filemanager_thread.rs
 +++ b/servo-net-traits/filemanager_thread.rs
@@ -653,15 +696,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/lib.rs b/servo-net-traits/lib.rs
 --- a/servo-net-traits/lib.rs
 +++ b/servo-net-traits/lib.rs
-@@ -53,6 +53,7 @@
+@@ -53,6 +53,8 @@
  use crate::response::{Response, ResponseInit};
  
  pub mod blob_url_store;
 +pub mod cookie_sites;
++pub mod cookie_watch;
  pub mod fetch;
  pub mod filemanager_thread;
  pub mod http_status;
-@@ -64,9 +65,16 @@
+@@ -64,9 +66,16 @@
  pub mod request;
  pub(crate) mod resource_fetch_timing;
  pub mod response;
@@ -679,7 +723,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  };
  
  /// <https://fetch.spec.whatwg.org/#document-accept-header-value>
-@@ -546,8 +554,10 @@
+@@ -546,8 +555,10 @@
  
  impl FetchTaskTarget for ProfileGenericCallback<WebSocketNetworkEvent> {
      fn process_request_body(&mut self, _: &Request) {}
@@ -691,7 +735,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let _ = self.send(WebSocketNetworkEvent::Fail);
          }
      }
-@@ -582,6 +592,34 @@
+@@ -582,6 +593,34 @@
  /// Handle to a resource thread
  pub type CoreResourceThread = GenericSender<CoreResourceMsg>;
  
@@ -726,7 +770,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  // FIXME: Originally we will construct an Arc<ResourceThread> from ResourceThread
  // in script_thread to avoid some performance pitfall. Now we decide to deal with
  // the "Arc" hack implicitly in future.
-@@ -625,6 +663,26 @@
+@@ -625,6 +664,49 @@
          receiver.recv().unwrap()
      }
  
@@ -738,22 +782,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    }
 +
 +    /// (kweb) Forgets one cookie, as [`CookieListing`] names it (its domain, path and
-+    /// name). Whether there was one.
-+    pub fn forget_cookie(&self, domain: &str, path: &str, name: &str) -> bool {
++    /// name): the one of this `partition`, or, None, in all of them. Whether there was one.
++    pub fn forget_cookie(
++        &self,
++        domain: &str,
++        path: &str,
++        name: &str,
++        partition: Option<Option<String>>,
++    ) -> bool {
 +        let (sender, receiver) = generic_channel::channel().unwrap();
 +        let _ = self.core_thread.send(CoreResourceMsg::ForgetCookie(
 +            domain.to_owned(),
 +            path.to_owned(),
 +            name.to_owned(),
++            partition,
 +            sender,
 +        ));
 +        receiver.recv().unwrap_or(false)
 +    }
 +
++    /// (kweb) Puts a cookie into the jar as if this address had set it, in the page at the top
++    /// that `place` says, and tells what the jar has then: None if the cookie is one that ends
++    /// at once, Err if the address may not set it.
++    pub fn keep_cookie(
++        &self,
++        url: ServoUrl,
++        cookie: Cookie<'static>,
++        place: CookiePlace,
++    ) -> Result<Option<CookieListing>, ()> {
++        let (sender, receiver) = generic_channel::channel().unwrap();
++        let _ = self
++            .core_thread
++            .send(CoreResourceMsg::KeepCookie(url, Serde(cookie), place, sender));
++        receiver.recv().unwrap_or(Err(()))
++    }
++
      pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
          let sites = sites.iter().map(|site| site.to_string()).collect();
          let (sender, receiver) = generic_channel::channel().unwrap();
-@@ -809,15 +867,15 @@
+@@ -809,15 +891,15 @@
          Option<GenericSender<()>>,
      ),
      /// Store a set of cookies for a given originating URL
@@ -772,7 +839,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Retrieve the stored cookies as a vector for the given URL.
      /// The response is sent via the provided sender.
      GetCookiesForUrl(
-@@ -840,8 +898,8 @@
+@@ -840,8 +922,8 @@
      EmbedderClearCookies(CookieOperationId),
      /// Clear session cookies on behalf of the embedder. The response is sent via NetToEmbedderMsg.
      EmbedderClearSessionCookies(CookieOperationId),
@@ -783,7 +850,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      DeleteCookiesForSites(Vec<String>, GenericSender<()>),
      /// This currently is used by unit tests and WebDriver only.
      /// When url is `None`, this clears cookies across all origins.
-@@ -853,9 +911,15 @@
+@@ -853,9 +935,22 @@
          CookieStoreId,
          GenericCallback<CookieAsyncResponse>,
          ServoUrl,
@@ -794,12 +861,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    /// (kweb) Every cookie in the jar.
 +    ListAllCookies(GenericSender<Vec<CookieListing>>),
 +    /// (kweb) Forgets the cookie of this domain (a leading dot unless it is its host's
-+    /// only), path and name; whether there was one.
-+    ForgetCookie(String, String, String, GenericSender<bool>),
++    /// only), path and name, of a partition or of all; whether there was one.
++    ForgetCookie(String, String, String, Option<Option<String>>, GenericSender<bool>),
++    /// (kweb) See `ResourceThreads::keep_cookie`.
++    KeepCookie(
++        ServoUrl,
++        Serde<Cookie<'static>>,
++        CookiePlace,
++        GenericSender<Result<Option<CookieListing>, ()>>,
++    ),
      /// Get a history state by a given history state id
      GetHistoryState(HistoryStateId, GenericSender<Option<Vec<u8>>>),
      /// Set a history state for a given history state id
-@@ -892,6 +956,22 @@
+@@ -892,6 +987,26 @@
      pub new_token_sender: GenericSender<Uuid>,
  }
  
@@ -817,12 +891,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    pub session: bool,
 +    pub expires: f64,
 +    pub same_site: String,
++    /// Of a cookie that says `Partitioned`: the site of the page at the top it was set under
++    /// ([`CookiePlace::partition`]).
++    #[serde(default)]
++    pub partition: Option<String>,
 +}
 +
  #[derive(Clone, Debug, Deserialize, Serialize)]
  pub struct SiteDescriptor {
      pub name: String,
-@@ -1251,6 +1331,29 @@
+@@ -1251,6 +1366,29 @@
      }
  }
  
@@ -852,7 +930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  /// The creator of a given cookie
  #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
  pub enum CookieSource {
-@@ -1258,6 +1361,68 @@
+@@ -1258,6 +1396,68 @@
      HTTP,
      /// A non-HTTP API
      NonHTTP,
@@ -921,7 +999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  #[derive(Clone, Debug, Deserialize, Serialize)]
-@@ -1396,7 +1561,21 @@
+@@ -1396,7 +1596,21 @@
      }
  
      pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
@@ -944,7 +1022,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          match certificate {
              Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
              _ => NetworkError::HttpError(error_string),
-@@ -1458,6 +1637,11 @@
+@@ -1458,6 +1672,11 @@
          return;
      }
  

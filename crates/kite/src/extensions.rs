@@ -981,13 +981,6 @@ fn new_file(mut path: std::path::PathBuf, overwrite: bool) -> std::io::Result<(s
     unreachable!("a free name is found or an error ends it")
 }
 
-/// The site's cookies a request to this address carries: what the user is signed in to is
-/// what the extension downloads from, as in Firefox.
-fn cookies_for(url: &str) -> String {
-    let jar = app().shared.cookies();
-    jar.iter().filter(|c| c.matches_url(url)).map(|c| format!("{}={}", c.name, c.value)).collect::<Vec<_>>().join("; ")
-}
-
 /// downloads.download for http(s) and data: URLs, done natively. (`saveAs` isn't asked for:
 /// it goes into the downloads folder as others do.)
 fn native_download(d: &Value) -> Result<Value, String> {
@@ -1087,7 +1080,7 @@ fn native_download(d: &Value) -> Result<Value, String> {
                 for (name, value) in headers.iter().filter(|(name, _)| same_host || !name.eq_ignore_ascii_case("authorization")) {
                     request = request.header(name, value);
                 }
-                let cookies = if private { String::new() } else { cookies_for(&at) };
+                let cookies = if private { String::new() } else { crate::cookies::sent_to(&at) };
                 if !cookies.is_empty() {
                     request = request.header("Cookie", cookies);
                 }
@@ -1181,52 +1174,9 @@ fn handle_ui_in_rust(method: &str, args: &Value) -> Option<Result<Value, String>
             cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
             Some(Ok(Value::Null))
         }
-        "cookies.set" => {
-            let mut c = args.clone();
-            if c["path"].is_null() {
-                c["path"] = "/".into();
-            }
-            if c["domain"].is_null() {
-                // host-only cookie for the URL's host
-                c["domain"] = kite_core::util::host_of(c["url"].as_str().unwrap_or("")).into();
-            }
-            crate::ffi::set_cookie(&c.to_string());
-            let store = c["storeId"].as_str().unwrap_or("firefox-default");
-            let mut out = json!({"name": c["name"], "value": c["value"], "domain": c["domain"], "path": c["path"], "secure": c["secure"].as_bool().unwrap_or(false),
-                             "httpOnly": c["httpOnly"].as_bool().unwrap_or(false), "session": c["expirationDate"].is_null(), "hostOnly": !c["domain"].as_str().unwrap_or("").starts_with('.'),
-                             "storeId": store, "sameSite": c["sameSite"].as_str().unwrap_or("unspecified"), "firstPartyDomain": "", "partitionKey": null});
-            if !c["expirationDate"].is_null() {
-                out["expirationDate"] = c["expirationDate"].clone();
-            }
-            Some(Ok(out))
-        }
-        "cookies.remove" => {
-            let url = args["url"].as_str().unwrap_or("");
-            let name = args["name"].as_str().unwrap_or("");
-            let all = match args["container"].as_str() {
-                Some(id) => crate::containers::cookies(id),
-                None => app().shared.cookies().clone(),
-            };
-            let matches: Vec<kite_core::shared::Cookie> = all.into_iter().filter(|c| c.name == name && c.matches_url(url)).collect();
-            for c in &matches {
-                let mut j = serde_json::to_value(c).unwrap_or_default();
-                j["url"] = url.into();
-                j["container"] = args["container"].clone();
-                crate::ffi::delete_cookie(&j.to_string());
-            }
-            Some(Ok(if matches.is_empty() {
-                Value::Null
-            } else {
-                json!({"url": url, "name": name, "storeId": args["storeId"].as_str().unwrap_or("firefox-default"), "firstPartyDomain": ""})
-            }))
-        }
-        // `get` and `getAll` with a container's `storeId`.
-        "cookies.ofContainer" => {
-            let hosts = kite_core::webext::matchpattern::MatchSet::parse(args["hosts"].as_array().into_iter().flatten().filter_map(Value::as_str));
-            let jar = crate::containers::cookies(args["container"].as_str().unwrap_or_default());
-            let (name, store) = (args["name"].as_str().unwrap_or_default(), args["store"].as_str().unwrap_or_default());
-            Some(Ok(kite_core::webext::runtime::cookies_answer(name, &args["details"], &hosts, &jar, store)))
-        }
+        "cookies.set" => Some(crate::cookies::set(args)),
+        "cookies.remove" => Some(Ok(crate::cookies::remove(args))),
+        "cookies.get" | "cookies.getAll" => Some(Ok(crate::cookies::answer(args))),
         // A container an extension removed: as when it is removed in Settings.
         "containers.removed" => {
             crate::containers::removed(args.as_str().unwrap_or_default());

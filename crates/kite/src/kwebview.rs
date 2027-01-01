@@ -247,28 +247,49 @@ pub(crate) fn clear_sites(hosts: Vec<String>) {
 }
 static PENDING_SITES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// kweb's cookies (of the profile, not of private windows or containers), as the
-/// cookie list in Settings shows them: from the engine, or from the jar it keeps if it
-/// hasn't started this run (read again only when the file changes: the list asks each
-/// second). Sites whose clearing waits for the engine are left out.
-pub(crate) fn cookies() -> Vec<kite_core::shared::Cookie> {
-    let listed = if STARTED.get().is_some() { engine().cookies() } else { stored_cookies() };
+/// Whether kweb runs. (It starts with the first page it is to show.)
+pub(crate) fn is_started() -> bool {
+    STARTED.get().is_some()
+}
+
+/// kweb's cookies, of a container or (`None`) outside them, never a private window's: from the
+/// engine, or from the jar it keeps if it hasn't started this run (read again only when the
+/// file changes: the list in Settings asks each second). Sites whose clearing waits for the
+/// engine are left out.
+pub(crate) fn cookies(container: Option<&str>) -> Vec<kite_core::shared::Cookie> {
+    let listed = match container {
+        _ if is_started() => engine().cookies(container),
+        None => stored_cookies(),
+        Some(id) => return kweb::Engine::stored_cookies(&kweb::Engine::container_dir(&kweb_dir(), id)).into_iter().map(cookie).collect(),
+    };
+    if container.is_some() {
+        return listed.into_iter().map(cookie).collect();
+    }
     let pending = PENDING_SITES.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|h| crate::ffi::site_of(h)).filter(|s| !s.is_empty()).collect::<Vec<_>>();
-    listed
-        .into_iter()
-        .filter(|c| pending.is_empty() || !pending.contains(&crate::ffi::site_of(c.domain.trim_start_matches('.'))))
-        .map(|c| kite_core::shared::Cookie {
-            name: c.name,
-            value: c.value,
-            domain: c.domain,
-            path: c.path,
-            secure: c.secure,
-            http_only: c.http_only,
-            session: c.session,
-            expiration_date: c.expires,
-            same_site: c.same_site,
-        })
-        .collect()
+    listed.into_iter().filter(|c| pending.is_empty() || !pending.contains(&crate::ffi::site_of(c.domain.trim_start_matches('.')))).map(cookie).collect()
+}
+
+/// A cookie of kweb's, as Kite has those of both engines.
+pub(crate) fn cookie(c: kweb::Cookie) -> kite_core::shared::Cookie {
+    kite_core::shared::Cookie {
+        name: c.name,
+        value: c.value,
+        domain: c.domain,
+        path: c.path,
+        secure: c.secure,
+        http_only: c.http_only,
+        session: c.session,
+        expiration_date: c.expires,
+        same_site: c.same_site,
+        partition: c.partition,
+    }
+}
+
+/// Sets a cookie in kweb, in a container or outside them (an extension's `cookies.set`), and
+/// says what kweb has of it then: None if it is one that ends at once, Err if its address may
+/// not set it. (The engine starts for it: one for the session is nowhere else.)
+pub(crate) fn keep_cookie(container: Option<&str>, cookie: kweb::NewCookie) -> Result<Option<kweb::Cookie>, ()> {
+    engine().keep_cookie(container, cookie)
 }
 
 fn kweb_dir() -> std::path::PathBuf {
@@ -291,13 +312,14 @@ fn stored_cookies() -> Vec<kweb::Cookie> {
     }
 }
 
-/// Forgets one of kweb's cookies (as `cookies` gave it): in the engine, or in the jar
-/// it keeps if it hasn't started this run.
-pub(crate) fn forget_cookie(domain: &str, path: &str, name: &str) {
-    if STARTED.get().is_some() {
-        engine().forget_cookie(domain, path, name);
+/// Forgets one of kweb's cookies (as `cookies` gave it), or with `partition` None those of all
+/// partitions: in the engine, or in the jar it keeps if it hasn't started this run.
+pub(crate) fn forget_cookie(container: Option<&str>, domain: &str, path: &str, name: &str, partition: Option<Option<String>>) {
+    if is_started() {
+        engine().forget_cookie(container, domain, path, name, partition);
     } else {
-        kweb::Engine::forget_stored_cookie(&kweb_dir(), domain, path, name);
+        let dir = container.map_or_else(kweb_dir, |id| kweb::Engine::container_dir(&kweb_dir(), id));
+        kweb::Engine::forget_stored_cookie(&dir, domain, path, name, partition.as_ref().map(Option::as_deref));
     }
 }
 
@@ -455,6 +477,7 @@ fn engine() -> &'static kweb::Engine {
         let page_processes = a.shared.settings().get_bool("engine.kwebProcesses");
         let push = crate::push::for_engine();
         let webgpu = a.shared.settings().get_bool("engine.kwebWebGpu");
+        kweb::set_cookie_watch(crate::cookies::watch_kweb());
         let engine = kweb::Engine::start(kweb::Config {
             profile_dir: Some(a.shared.profile.root.join("kweb")),
             private_dir: kite_core::util::memory_dir(),

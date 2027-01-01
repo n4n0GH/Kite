@@ -205,6 +205,7 @@ tested without a browser. See [An extension API call](#an-extension-api-call).
 | `kweb_requests.rs` | What becomes of the requests of kweb's pages: the content blocker's rules, extensions' and Kite's own, as `kite_intercept` does for QtWebEngine's |
 | `containers.rs` | What a container's pages keep, in both engines, and its going |
 | `sealed.rs` | QtWebEngine's cookies from and to the sealed store |
+| `cookies.rs` | Both engines' cookies as extensions have them (`cookies.*`): seen together, removed from both, set in each that shows pages |
 | `siteanswers.rs` | What sites were answered when they asked for the user's location or to show notifications, for both engines |
 | `push.rs` | Push messages for kweb's service workers (`kweb-push`): when a site may get them, and telling its worker |
 | `pagesave.rs`, `errorreport.rs` | Saving a page kweb shows; the report that "copy" on an error page makes |

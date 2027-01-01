@@ -765,13 +765,13 @@ pub fn certificate_passed_over(host: &str) -> bool {
     net::certificates::was_passed_over(&plain_host(host))
 }
 
-/// As the TLS code names it: small letters, and an IPv6 address without its brackets.
 /// Whether a cookie's domain (without its leading dot) is one of these, or, `under`, a name
 /// under one of them.
 pub(crate) fn is_of(domains: &[String], under: bool, domain: &str) -> bool {
     domains.iter().any(|d| d == domain || (under && domain.strip_suffix(d.as_str()).is_some_and(|sub| sub.ends_with('.'))))
 }
 
+/// As the TLS code names it: small letters, and an IPv6 address without its brackets.
 fn plain_host(host: &str) -> String {
     host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
 }
@@ -1070,11 +1070,21 @@ pub(crate) enum Cmd {
     },
     ClearSites(Vec<String>),
     SetCookies(Vec<(String, String)>),
-    Cookies(Sender<Vec<Cookie>>),
+    Cookies {
+        container: Option<String>,
+        reply: Sender<Vec<Cookie>>,
+    },
+    KeepCookie {
+        container: Option<String>,
+        cookie: NewCookie,
+        reply: Sender<Result<Option<Cookie>, ()>>,
+    },
     ForgetCookie {
+        container: Option<String>,
         domain: String,
         path: String,
         name: String,
+        partition: Option<Option<String>>,
     },
     /// The cookies of these very domains, or of the names `under` them too, in a container
     /// or (`None`) outside them.
@@ -1667,6 +1677,56 @@ fn world_scripts(scripts: Vec<UserScript>) -> Vec<script::WorldScript> {
 /// cookie of the session), `same_site` as the WebExtension API names it.
 pub type Cookie = net_traits::CookieListing;
 
+/// A cookie to set, for [`Engine::keep_cookie`].
+#[derive(Clone, Debug)]
+pub struct NewCookie {
+    /// The address it is set from, which says what it may be.
+    pub url: String,
+    /// As a server's `Set-Cookie` has it.
+    pub line: String,
+    /// For one that says `Partitioned`: whose it is ([`partition_of`]).
+    pub partition: Option<String>,
+}
+
+impl NewCookie {
+    pub(crate) fn parsed(&self) -> Option<(url::Url, cookie::Cookie<'static>)> {
+        let mut cookie = cookie::Cookie::parse(self.line.clone()).ok()?;
+        // (Said, or it is written with `Secure` on its way if it says `Partitioned` or
+        // `SameSite=None`.)
+        if cookie.secure().is_none() {
+            cookie.set_secure(false);
+        }
+        Some((url::Url::parse(&self.url).ok()?, cookie))
+    }
+}
+
+/// The cookie as its address may set it, or None if it may not: what [`Engine::keep_cookie`]
+/// keeps. (It may be one that has ended already.)
+pub fn cookie_set_by(new: &NewCookie) -> Option<Cookie> {
+    let (url, parsed) = new.parsed()?;
+    let partitioned = parsed.partitioned() == Some(true);
+    if !net::cookie::ServoCookie::may_be_of_no_site(&parsed) || (partitioned && parsed.secure() != Some(true)) {
+        return None;
+    }
+    let cookie = net::cookie::ServoCookie::new_wrapped(parsed, &url.into(), net_traits::CookieSource::HTTP)?;
+    Some(Cookie { partition: new.partition.clone(), ..net::cookie_storage::listed(&cookie) })
+}
+
+/// The name a cookie's `partition` has for the pages of this address at the top.
+pub fn partition_of(page: &str) -> Option<String> {
+    let url = url::Url::parse(page).ok()?;
+    net_traits::CookiePlace::at_the_top(&url.into(), net_traits::CookieSource::HTTP).partition
+}
+
+/// What came or went in a cookie jar, for [`set_cookie_watch`].
+pub use net_traits::cookie_watch::CookieNews;
+
+/// Who hears of every cookie that comes or goes, those of private pages apart. It is called
+/// with the jar locked, and may only pass the news on.
+pub fn set_cookie_watch(watch: Box<dyn Fn(CookieNews) + Send + Sync>) {
+    net_traits::cookie_watch::set(watch);
+}
+
 /// (kweb) A view of the engine's own painting an SVG picture's `<foreignObject>` (`foreign.rs`):
 /// not focused, nothing loaded but its document and `data:`, no user scripts.
 pub(crate) fn open_foreign_view(tx: &Sender<Cmd>, width: u32, height: u32, scale: f32, url: &str) -> View {
@@ -1751,20 +1811,35 @@ impl Engine {
         let _ = self.tx.send(Cmd::SetCookies(cookies));
     }
 
-    /// Every cookie of the jar (not a private window's or a container's), for showing.
-    /// Empty if the engine doesn't answer within three seconds.
-    pub fn cookies(&self) -> Vec<Cookie> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        if self.tx.send(Cmd::Cookies(tx)).is_err() {
+    /// Every cookie of a container's jar, or of the one outside them (`None`; never a private
+    /// window's). Empty if the engine doesn't answer within three seconds.
+    pub fn cookies(&self, container: Option<&str>) -> Vec<Cookie> {
+        let (reply, rx) = std::sync::mpsc::channel();
+        if self.tx.send(Cmd::Cookies { container: container.map(str::to_owned), reply }).is_err() {
             return Vec::new();
         }
         rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or_default()
     }
 
-    /// Forgets one cookie of the jar, as [`Cookie`] names it: its domain (a leading dot
-    /// unless it is its host's only), path and name.
-    pub fn forget_cookie(&self, domain: &str, path: &str, name: &str) {
-        let _ = self.tx.send(Cmd::ForgetCookie { domain: domain.to_owned(), path: path.to_owned(), name: name.to_owned() });
+    /// Sets a cookie, in a container or outside them, taken as from HTTP. What the jar has of
+    /// it then: None if it is one that ends at once, Err if its address may not set it.
+    pub fn keep_cookie(&self, container: Option<&str>, cookie: NewCookie) -> Result<Option<Cookie>, ()> {
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.tx.send(Cmd::KeepCookie { container: container.map(str::to_owned), cookie, reply }).map_err(|_| ())?;
+        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or(Err(()))
+    }
+
+    /// Forgets one cookie, as [`Cookie`] names it: its domain (a leading dot unless it is its
+    /// host's only), path and name; the one of this `partition`, or, None, in all of them. In a
+    /// container, or outside them.
+    pub fn forget_cookie(&self, container: Option<&str>, domain: &str, path: &str, name: &str, partition: Option<Option<String>>) {
+        let _ = self.tx.send(Cmd::ForgetCookie {
+            container: container.map(str::to_owned),
+            domain: domain.to_owned(),
+            path: path.to_owned(),
+            name: name.to_owned(),
+            partition,
+        });
     }
 
     /// What `cookies` gives, for an engine that isn't running: the jar kept in
@@ -1782,10 +1857,10 @@ impl Engine {
     /// What `forget_cookie` does, for an engine that isn't running: in the jar kept in
     /// `profile_dir`. Not while an engine using that folder runs: it writes its own jar
     /// as it ends.
-    pub fn forget_stored_cookie(profile_dir: &std::path::Path, domain: &str, path: &str, name: &str) {
+    pub fn forget_stored_cookie(profile_dir: &std::path::Path, domain: &str, path: &str, name: &str, partition: Option<Option<&str>>) {
         let mut jar = net::cookie_storage::CookieStorage::new(150);
         net::sealed::read_json(&mut jar, profile_dir, "cookie_jar.json", net::cookie_storage::CookieStorage::take_in);
-        if jar.forget(domain, path, name) {
+        if jar.forget(domain, path, name, partition) {
             net::sealed::write_json(&jar, profile_dir, "cookie_jar.json");
         }
     }
@@ -1807,7 +1882,7 @@ impl Engine {
             return;
         }
         for c in of_them {
-            jar.forget(&c.domain, &c.path, &c.name);
+            jar.forget(&c.domain, &c.path, &c.name, None);
         }
         net::sealed::write_json(&jar, dir, "cookie_jar.json");
     }

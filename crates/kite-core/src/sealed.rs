@@ -165,6 +165,17 @@ pub fn forget_in_chromium(dir: &Path, domains: &[String], under: bool) -> anyhow
     Ok(())
 }
 
+/// The same for one cookie, by its domain (with its leading dot, if it has one), path and name.
+pub fn forget_one_in_chromium(dir: &Path, domain: &str, path: &str, name: &str) -> anyhow::Result<()> {
+    let db_path = dir.join(CHROMIUM_COOKIES[0]);
+    if !db_path.exists() {
+        return Ok(());
+    }
+    let db = rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.execute("DELETE FROM cookies WHERE host_key = ?1 AND path = ?2 AND name = ?3", [domain, path, name])?;
+    Ok(())
+}
+
 /// The lasting cookies in QtWebEngine's own plain database of its profile folder `dir`.
 fn in_chromium(dir: &Path) -> anyhow::Result<Vec<Cookie>> {
     let db_path = dir.join(CHROMIUM_COOKIES[0]);
@@ -340,6 +351,11 @@ impl CookieStore {
             self.cookies.clear();
             self.dirty = true;
         }
+    }
+
+    /// One cookie goes: that of this domain (with its leading dot, if it has one), path and name.
+    pub fn remove_one(&mut self, domain: &str, path: &str, name: &str) {
+        self.dirty |= self.cookies.remove(&(domain.to_owned(), path.to_owned(), name.to_owned())).is_some();
     }
 
     /// The cookies of these hosts and their subdomains go.
@@ -519,6 +535,8 @@ mod tests {
         s.event(&cookie_json("c", ".other.org", later, false), false);
         s.event(&cookie_json("a", ".example.com", later, false), true);
         assert_eq!(s.len(), 2);
+        s.remove_one("example.com", "/", "b");
+        assert_eq!(s.len(), 2);
         s.remove_hosts(&["example.com".into()]);
         assert_eq!(s.len(), 1);
     }
@@ -533,7 +551,11 @@ mod tests {
         db.execute("INSERT INTO cookies VALUES ('.youtube.com', 'S', 'x', x'', '/', 0, 1, 1, 0, 1)", []).unwrap();
         db.execute("INSERT INTO cookies VALUES ('.youtube.com', 'QUIET', 'x', x'', '/', ?1, 1, 1, 1, -1)", [chromium(now() + 3600)]).unwrap();
         db.execute("INSERT INTO cookies VALUES ('.youtube.com', 'OLD', 'x', x'', '/', ?1, 1, 1, 1, 1)", [chromium(now() - 5)]).unwrap();
+        db.execute("INSERT INTO cookies VALUES ('.youtube.com', 'GONE', 'x', x'', '/', ?1, 1, 1, 1, 1)", [chromium(now() + 3600)]).unwrap();
         drop(db);
+        // (Of another domain, and then this one's.)
+        forget_one_in_chromium(dir.path(), "youtube.com", "/", "LOGIN").unwrap();
+        forget_one_in_chromium(dir.path(), ".youtube.com", "/", "GONE").unwrap();
         let key = [2u8; 32];
         let mut s = CookieStore::load(dir.path(), &key).unwrap();
         assert_eq!(s.take_in_chromium(dir.path()).unwrap(), 2);

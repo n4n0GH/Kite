@@ -1423,14 +1423,17 @@ impl Runtime {
                 let c: Option<crate::shared::Cookie> = serde_json::from_value(d["cookie"].clone()).ok();
                 if let Some(c) = c {
                     let removed = d["removed"].as_bool().unwrap_or(false);
-                    {
+                    // (kweb keeps its own; `shared.cookies` is what QtWebEngine has.)
+                    if d["engine"] != "kweb" {
                         let mut jar = self.shared.cookies();
                         jar.retain(|x| !(x.name == c.name && x.domain == c.domain && x.path == c.path));
                         if !removed {
                             jar.push(c.clone());
                         }
                     }
-                    let info = json!({"removed": removed, "cookie": c.to_api(), "cause": d["cause"].as_str().unwrap_or("explicit")});
+                    let mut cookie = c.to_api();
+                    cookie["storeId"] = d["store"].as_str().unwrap_or(identities::DEFAULT_STORE).into();
+                    let info = json!({"removed": removed, "cookie": cookie, "cause": d["cause"].as_str().unwrap_or("explicit")});
                     if d["initial"].as_bool() != Some(true) {
                         fx.extend(
                             self.fire_all("cookies.onChanged", |e| (e.has_permission("cookies") && cookie_shown(&hosts_of(e), &c)).then(|| json!([info]))),
@@ -3137,17 +3140,13 @@ impl Runtime {
                         if d["url"].as_str().is_some_and(|u| !hosts.matches(u)) {
                             return now!(Ok(none));
                         }
-                        match d["storeId"].as_str().filter(|s| *s != identities::DEFAULT_STORE) {
-                            None => now!(Ok(cookies_answer(name, &d, &hosts, &self.shared.cookies(), identities::DEFAULT_STORE))),
-                            // (Of a store that isn't there, there are none.)
-                            Some(store) => match identities::container_of(&self.containers(), store) {
-                                None => now!(Ok(none)),
-                                Some(id) => {
-                                    let args = json!({"name": name, "details": d, "store": store, "container": id, "hosts": e.host_patterns()});
-                                    self.ui(origin, ctx, call_id, ext_id, "cookies.ofContainer", args)
-                                }
-                            },
-                        }
+                        let store = d["storeId"].as_str().unwrap_or(identities::DEFAULT_STORE).to_owned();
+                        let container = if store == identities::DEFAULT_STORE { Some(String::new()) } else { identities::container_of(&self.containers(), &store) };
+                        // (Of a store that isn't there, there are none.)
+                        let Some(container) = container else { return now!(Ok(none)) };
+                        // (Not here: the engines are asked for them.)
+                        let args = json!({"name": name, "details": d, "store": store, "container": container, "hosts": e.host_patterns()});
+                        self.ui(origin, ctx, call_id, ext_id, method, args)
                     }
                     "set" | "remove" => {
                         let url = d["url"].as_str().unwrap_or_default();
@@ -4095,6 +4094,7 @@ pub fn cookies_answer(name: &str, details: &Value, hosts: &MatchSet, jar: &[crat
                 && d["path"].as_str().map(|p| p == c.path).unwrap_or(true)
                 && d["secure"].as_bool().map(|s| s == c.secure).unwrap_or(true)
                 && d["session"].as_bool().map(|s| s == c.session).unwrap_or(true)
+                && c.is_of_partition(&d["partitionKey"])
         })
         .map(|c| {
             let mut c = c.to_api();
@@ -4247,6 +4247,51 @@ mod tests {
         assert_eq!(changed("www.mine.example"), ["cookies.onChanged"]);
         assert_eq!(changed(".mine.example"), ["cookies.onChanged"]);
         assert!(changed("bank.example").is_empty());
+        // One of kweb's, in a container: told of with its store, and not among QtWebEngine's.
+        let cookie = json!({"name": "k", "value": "b", "domain": "mine.example", "path": "/", "secure": true, "httpOnly": true, "session": true, "expirationDate": 0,
+                            "partition": "top.example"});
+        let fx = rt
+            .browser_event("cookieChanged", &json!({"cookie": cookie, "removed": true, "cause": "expired", "engine": "kweb", "store": "firefox-container-3"}));
+        let told = fx.iter().find_map(|e| if let Effect::Deliver { payload, .. } = e { Some(payload["args"][0].clone()) } else { None }).unwrap();
+        assert_eq!((&told["cookie"]["storeId"], &told["cause"], &told["removed"]), (&json!("firefox-container-3"), &json!("expired"), &json!(true)));
+        assert_eq!(told["cookie"]["partitionKey"], json!({"topLevelSite": "https://top.example", "hasCrossSiteAncestor": true}));
+        assert!(rt.shared.cookies().iter().all(|c| c.name == "a"));
+        // Which engine has a cookie is not asked here: each store's are asked for outside.
+        let ask = |rt: &mut Runtime, details: Value| rt.call(&bg, &tok, "bg", "cookies.getAll", json!([details]), 3);
+        let container = |fx: &[Effect]| {
+            fx.iter().find_map(|e| if let Effect::Ui { method, args, .. } = e { Some((method.clone(), args["container"].clone())) } else { None })
+        };
+        assert_eq!(container(&ask(&mut rt, json!({}))), Some(("cookies.getAll".into(), json!(""))));
+        assert_eq!(reply(&ask(&mut rt, json!({"url": "https://bank.example/"}))), Ok(json!([])));
+        assert_eq!(reply(&ask(&mut rt, json!({"storeId": "firefox-container-99"}))), Ok(json!([])));
+    }
+
+    #[test]
+    fn partitioned_cookies_are_for_those_who_ask() {
+        let cookie = |name: &str, partition: Option<&str>| crate::shared::Cookie {
+            name: name.into(),
+            value: "1".into(),
+            domain: "in.example".into(),
+            path: "/".into(),
+            secure: true,
+            http_only: false,
+            session: true,
+            expiration_date: 0.0,
+            same_site: "no_restriction".into(),
+            partition: partition.map(str::to_owned),
+        };
+        let jar = [cookie("plain", None), cookie("top", Some("top.example")), cookie("own", Some("in.example^"))];
+        let hosts = MatchSet::parse(["<all_urls>"]);
+        let names = |key: Value| {
+            let list = cookies_answer("getAll", &json!({"url": "https://in.example/", "partitionKey": key}), &hosts, &jar, "firefox-default");
+            list.as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(Value::Null), ["plain"]);
+        assert_eq!(names(json!({})), ["plain", "top", "own"]);
+        assert_eq!(names(json!({"topLevelSite": "https://www.top.example"})), ["top"]);
+        assert!(names(json!({"topLevelSite": "https://in.example"})).is_empty());
+        assert_eq!(names(json!({"topLevelSite": "https://in.example", "hasCrossSiteAncestor": true})), ["own"]);
+        assert!(names(json!({"topLevelSite": "https://other.example"})).is_empty());
     }
 
     #[test]

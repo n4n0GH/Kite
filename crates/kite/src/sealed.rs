@@ -15,7 +15,7 @@
 //!
 //! A store is named by its QtWebEngine profile: "" the main one, else a container's id.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_char;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -35,6 +35,23 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+/// The stores whose QtWebEngine profile was made this run: from then on it has the cookies.
+static OPEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Cookies set for a profile that isn't made yet, by store: glue.cpp's JSON for each, with its
+/// domain (a leading dot unless it is its host's only) for finding it again. Given to the
+/// profile as it is made.
+static FOR_LATER: Mutex<Vec<(String, String, serde_json::Value)>> = Mutex::new(Vec::new());
+
+fn for_later() -> std::sync::MutexGuard<'static, Vec<(String, String, serde_json::Value)>> {
+    FOR_LATER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether QtWebEngine has this store's profile, so that its cookies are to be asked of it.
+pub fn is_open(store: &str) -> bool {
+    OPEN.lock().unwrap_or_else(|e| e.into_inner()).contains(store)
+}
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -156,7 +173,7 @@ pub fn trouble() -> String {
 }
 
 /// Writes the stores that changed. `exit`: the last time; with sealing off, the sealed
-/// stores were given to QtWebEngine at start and go.
+/// stores QtWebEngine was given this run go.
 pub fn save_all(exit: bool) {
     // One after the other, or an older state could be written over a newer one.
     static WRITING: Mutex<()> = Mutex::new(());
@@ -166,7 +183,8 @@ pub fn save_all(exit: bool) {
     let mut to_write = vec![];
     if let Some(State { key: Some(key), seal, stores, .. }) = state().as_mut() {
         for (store, cookies) in stores.iter_mut() {
-            if !*seal {
+            // (With sealing off, one that wasn't opened this run is still the only copy.)
+            if !*seal && (is_open(store) || cookies.is_empty()) {
                 if exit {
                     cookies.remove_file();
                 }
@@ -189,6 +207,7 @@ pub fn save_all(exit: bool) {
 /// QtWebEngine's own telling of it may come after Kite has gone. Of a store that isn't
 /// open (no key) the file goes, or they would be back at the next start that has it.
 pub fn clear(store: &str) {
+    for_later().retain(|(of, ..)| of != store);
     if let Some(s) = state().as_mut() {
         if let Some(c) = s.stores.get_mut(store) {
             c.clear();
@@ -201,6 +220,10 @@ pub fn clear(store: &str) {
 }
 
 pub fn remove_hosts(store: &str, hosts: &[String]) {
+    for_later().retain(|(of, domain, _)| {
+        let d = domain.trim_start_matches('.');
+        of != store || !hosts.iter().any(|h| d == h || d.ends_with(&format!(".{h}")))
+    });
     if let Some(c) = state().as_mut().and_then(|s| s.stores.get_mut(store)) {
         c.remove_hosts(hosts);
     }
@@ -209,10 +232,53 @@ pub fn remove_hosts(store: &str, hosts: &[String]) {
 
 /// The same for these very domains, not what is under them.
 pub fn remove_domains(store: &str, domains: &[String]) {
+    for_later().retain(|(of, domain, _)| of != store || !domains.iter().any(|d| d == domain.trim_start_matches('.')));
     if let Some(c) = state().as_mut().and_then(|s| s.stores.get_mut(store)) {
         c.remove_domains(domains);
     }
     save_all(false);
+}
+
+/// One cookie of a profile that QtWebEngine doesn't have open goes: its domain (a leading dot
+/// unless it is its host's only), path and name.
+pub fn remove_one(store: &str, domain: &str, path: &str, name: &str) {
+    if !valid_store(store) {
+        return;
+    }
+    for_later().retain(|(of, d, c)| !(of == store && d == domain && c["path"] == path && c["name"] == name));
+    let mut plain = None;
+    if let Some(st) = state().as_mut() {
+        if let Some(c) = st.stores.get_mut(store) {
+            c.remove_one(domain, path, name);
+        }
+        plain = (!st.seal).then(|| store_dir(&st.profile_root, store));
+    }
+    if let Some(dir) = plain {
+        if let Err(e) = kite_core::sealed::forget_one_in_chromium(&dir, domain, path, name) {
+            log::warn!("cookies: QtWebEngine's in {} couldn't be changed: {e}", dir.display());
+        }
+    }
+    save_all(false);
+}
+
+/// A cookie for a profile that QtWebEngine doesn't have open, as glue.cpp's `cookieFromJson`
+/// takes it; `domain` as in `remove_one`. A lasting one is kept with the sealed ones, if there
+/// are such; else the profile gets it if it is made in this run.
+pub fn give_later(store: &str, domain: &str, cookie: serde_json::Value) {
+    if !valid_store(store) {
+        return;
+    }
+    let (path, name) = (cookie["path"].as_str().unwrap_or("/"), cookie["name"].as_str().unwrap_or_default());
+    remove_one(store, domain, path, name);
+    if !cookie["expirationDate"].is_null() && sealed() {
+        let mut told = cookie;
+        told["domain"] = domain.into();
+        told["session"] = false.into();
+        event(store, &told.to_string(), false);
+        save_all(false);
+    } else {
+        for_later().push((store.to_owned(), domain.to_owned(), cookie));
+    }
 }
 
 /// The lasting cookies a profile that isn't in use has, sealed or in QtWebEngine's own
@@ -245,7 +311,14 @@ pub unsafe extern "C" fn kite_sealed_cookies(store: *const c_char) -> KiteBuf {
         // SAFETY: `store` is null or a NUL-terminated string C++ keeps for the call.
         unsafe {
             let store = crate::ffi::owned_text(store);
-            let json = state().as_ref().and_then(|s| s.stores.get(store.as_str())).map(CookieStore::restore_json).unwrap_or_else(|| "[]".into());
+            let mut json = state().as_ref().and_then(|s| s.stores.get(store.as_str())).map(CookieStore::restore_json).unwrap_or_else(|| "[]".into());
+            OPEN.lock().unwrap_or_else(|e| e.into_inner()).insert(store.clone());
+            let later: Vec<serde_json::Value> = for_later().extract_if(.., |(of, ..)| *of == store).map(|(_, _, c)| c).collect();
+            if !later.is_empty() {
+                let mut all: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap_or_default();
+                all.extend(later);
+                json = serde_json::Value::Array(all).to_string();
+            }
             KiteBuf::from_vec(json.into_bytes())
         }
     })
@@ -262,33 +335,31 @@ pub unsafe extern "C" fn kite_sealed_cookie_event(store: *const c_char, json: *c
     crate::ffi::guard("kite_sealed_cookie_event", || {
         // SAFETY: `store` is null or a NUL-terminated string C++ keeps for the call; `json` is
         // null or a NUL-terminated string C++ keeps for the call.
-        unsafe {
-            let store = crate::ffi::owned_text(store);
-            if !valid_store(&store) {
-                return;
-            }
-            let json = crate::ffi::owned_text(json);
-            let mut guard = state();
-            let Some(st) = guard.as_mut() else { return };
-            if !st.seal {
-                return;
-            }
-            let Some(key) = st.key.as_ref() else { return };
-            if !st.stores.contains_key(store.as_str()) {
-                let dir = store_dir(&st.profile_root, &store);
-                match CookieStore::load_or_put_aside(&dir, key) {
-                    Ok((c, _)) => {
-                        st.stores.insert(store.to_string(), c);
-                    }
-                    Err(e) => {
-                        log::warn!("cookies: the sealed store of {dir:?} can't be read: {e}");
-                        return;
-                    }
-                }
-            }
-            if let Some(c) = st.stores.get_mut(store.as_str()) {
-                c.event(&json, removed != 0);
-            }
+        let (store, json) = unsafe { (crate::ffi::owned_text(store), crate::ffi::owned_text(json)) };
+        if valid_store(&store) {
+            event(&store, &json, removed != 0);
         }
     })
+}
+
+/// A cookie of a store came, changed or went: noted, if they are kept sealed.
+fn event(store: &str, json: &str, removed: bool) {
+    let mut guard = state();
+    let Some(st) = guard.as_mut().filter(|st| st.seal) else { return };
+    let Some(key) = st.key.as_ref() else { return };
+    if !st.stores.contains_key(store) {
+        let dir = store_dir(&st.profile_root, store);
+        match CookieStore::load_or_put_aside(&dir, key) {
+            Ok((c, _)) => {
+                st.stores.insert(store.to_owned(), c);
+            }
+            Err(e) => {
+                log::warn!("cookies: the sealed store of {dir:?} can't be read: {e}");
+                return;
+            }
+        }
+    }
+    if let Some(c) = st.stores.get_mut(store) {
+        c.event(json, removed);
+    }
 }

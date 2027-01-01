@@ -24,6 +24,10 @@ pub struct Cookie {
     pub expiration_date: f64,
     #[serde(default)]
     pub same_site: String,
+    /// Of a `Partitioned` cookie (kweb's only; QtWebEngine doesn't say): the site of the page at
+    /// the top it is for, with "^" where that is its own site with another's between them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition: Option<String>,
 }
 
 /// Cookies by site, for showing: `site_of` says which site a domain belongs to.
@@ -42,6 +46,11 @@ pub fn cookies_by_site(cookies: &[Cookie], site_of: &dyn Fn(&str) -> String) -> 
     out
 }
 
+/// Whether this host is that site, or a name under it.
+fn under(host: &str, site: &str) -> bool {
+    host.strip_suffix(site).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+}
+
 impl Cookie {
     pub fn host_only(&self) -> bool {
         !self.domain.starts_with('.')
@@ -55,13 +64,41 @@ impl Cookie {
         let path_ok = u.path().strip_prefix(self.path.as_str()).is_some_and(|rest| rest.is_empty() || self.path.ends_with('/') || rest.starts_with('/'));
         domain_ok && path_ok && (!self.secure || u.scheme() == "https")
     }
+    /// As the WebExtension API has it: null for one that isn't partitioned.
+    pub fn partition_key(&self) -> serde_json::Value {
+        let Some(partition) = &self.partition else { return serde_json::Value::Null };
+        let site = partition.trim_end_matches('^');
+        let own = under(self.domain.trim_start_matches('.'), site);
+        serde_json::json!({"topLevelSite": format!("https://{site}"), "hasCrossSiteAncestor": !own || site != partition})
+    }
+    /// Whether an extension that gives this `partitionKey` means it: with none, those that aren't
+    /// partitioned; with an empty one, all; else those of that site. (As Firefox; but kweb doesn't
+    /// tell a site's http pages from its https ones.)
+    pub fn is_of_partition(&self, asked: &serde_json::Value) -> bool {
+        if !asked.is_object() {
+            return self.partition.is_none();
+        }
+        match (asked["topLevelSite"].as_str(), &self.partition) {
+            (None, _) => true,
+            (Some(""), partition) => partition.is_none(),
+            (Some(_), None) => false,
+            (Some(page), Some(partition)) => {
+                let site = partition.trim_end_matches('^');
+                let of_ancestor = match asked["hasCrossSiteAncestor"].as_bool() {
+                    None => !partition.ends_with('^'),
+                    Some(asked) => self.partition_key()["hasCrossSiteAncestor"] == asked,
+                };
+                under(&crate::util::host_of(page), site) && of_ancestor
+            }
+        }
+    }
     pub fn to_api(&self) -> serde_json::Value {
         let mut v = serde_json::json!({
             "name": self.name, "value": self.value, "domain": self.domain, "path": self.path,
             "secure": self.secure, "httpOnly": self.http_only, "session": self.session,
             "hostOnly": self.host_only(), "storeId": "firefox-default",
             "sameSite": if self.same_site.is_empty() { "no_restriction" } else { &self.same_site },
-            "firstPartyDomain": "", "partitionKey": null,
+            "firstPartyDomain": "", "partitionKey": self.partition_key(),
         });
         if !self.session {
             v["expirationDate"] = self.expiration_date.into();
@@ -169,6 +206,7 @@ mod tests {
             session: true,
             expiration_date: 0.0,
             same_site: String::new(),
+            partition: None,
         }
     }
 

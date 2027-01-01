@@ -673,11 +673,29 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     }
                     log::info!("kweb: {set} cookies put into the jar");
                 }
-                Cmd::Cookies(reply) => {
-                    let _ = reply.send(servo.site_data_manager().all_cookies());
+                // (A container none of whose pages was opened this session has its cookies in its
+                // files only, which nothing else uses then.)
+                Cmd::Cookies { container, reply } => {
+                    let there = servo.site_data_manager().all_cookies(container.as_deref());
+                    let _ = reply.send(
+                        there.unwrap_or_else(|| container_files(&core.config, &container).map_or_else(Vec::new, |dir| crate::Engine::stored_cookies(&dir))),
+                    );
                 }
-                Cmd::ForgetCookie { domain, path, name } => {
-                    servo.site_data_manager().forget_cookie(&domain, &path, &name);
+                Cmd::KeepCookie { container, cookie, reply } => {
+                    // (Not into the files of a container that isn't open: they don't keep one that
+                    // is for the session.)
+                    let keep = |(url, parsed)| servo.site_data_manager().keep_cookie(container.as_deref(), url, parsed, cookie.partition.clone());
+                    let kept = cookie.parsed().and_then(keep).or_else(|| {
+                        servo.open_container(container.as_deref()?);
+                        cookie.parsed().and_then(keep)
+                    });
+                    let _ = reply.send(kept.unwrap_or(Err(())));
+                }
+                Cmd::ForgetCookie { container, domain, path, name, partition } => {
+                    let done = servo.site_data_manager().forget_cookie(container.as_deref(), &domain, &path, &name, partition.clone());
+                    if let (None, Some(dir)) = (done, container_files(&core.config, &container)) {
+                        crate::Engine::forget_stored_cookie(&dir, &domain, &path, &name, partition.as_ref().map(Option::as_deref));
+                    }
                 }
                 Cmd::ClearSites(hosts) => {
                     let sites = servo.site_data_manager();
@@ -746,6 +764,11 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         }
         guarded(&faults, "the engine's turn", || servo.spin_event_loop());
     }
+}
+
+/// Where a container keeps its cookies.
+fn container_files(config: &Config, container: &Option<String>) -> Option<std::path::PathBuf> {
+    Some(crate::Engine::container_dir(config.profile_dir.as_ref()?, container.as_ref()?))
 }
 
 /// Clears what private browsing kept.

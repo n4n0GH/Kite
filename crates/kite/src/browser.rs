@@ -2976,8 +2976,8 @@ impl qobject::Browser {
         let site = if site.is_empty() { host.clone() } else { site };
         // (Both engines', as Settings lists them.)
         #[allow(unused_mut)]
-        let mut cookies = a.shared.cookies().clone();
-        cookies.extend(crate::kwebview::cookies());
+        let mut cookies = crate::cookies::of_webengine("");
+        cookies.extend(crate::kwebview::cookies(None));
         let cookies =
             kite_core::shared::cookies_by_site(&cookies, &crate::ffi::site_of).into_iter().find(|(s, _)| *s == site).map_or(0, |(_, list)| list.len());
         js(&json!({"host": host, "site": site, "visits": visits, "pages": pages, "cookies": cookies}))
@@ -3167,8 +3167,8 @@ impl qobject::Browser {
     /// The cookies of both engines, by site; each says whose it is (`engine`: "qt" or
     /// "kweb"), as the two keep them apart. And what service workers the sites have in kweb.
     fn cookies_by_site(&self) -> QString {
-        let mut cookies: Vec<(kite_core::shared::Cookie, &str)> = app().shared.cookies().iter().cloned().map(|c| (c, "qt")).collect();
-        cookies.extend(crate::kwebview::cookies().into_iter().map(|c| (c, "kweb")));
+        let mut cookies: Vec<(kite_core::shared::Cookie, &str)> = crate::cookies::of_webengine("").into_iter().map(|c| (c, "qt")).collect();
+        cookies.extend(crate::kwebview::cookies(None).into_iter().map(|c| (c, "kweb")));
         // (As kite_core::shared::cookies_by_site groups them, each with its engine.)
         let mut sites: std::collections::BTreeMap<String, Vec<(kite_core::shared::Cookie, &str)>> = Default::default();
         for (c, engine) in cookies {
@@ -3208,17 +3208,20 @@ impl qobject::Browser {
     }
 
     fn remove_cookie(&self, cookie: &QString) {
-        let json = cookie.to_string();
-        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+        let parsed: serde_json::Value = serde_json::from_str(&cookie.to_string()).unwrap_or_default();
         if parsed["engine"] == "kweb" {
             crate::kwebview::forget_cookie(
+                None,
                 parsed["domain"].as_str().unwrap_or(""),
                 parsed["path"].as_str().unwrap_or("/"),
                 parsed["name"].as_str().unwrap_or(""),
+                Some(parsed["partition"].as_str().map(str::to_owned)),
             );
             return;
         }
-        crate::ffi::delete_cookie(&json);
+        if let Ok(cookie) = serde_json::from_value(parsed) {
+            crate::cookies::remove_from_webengine("", &cookie);
+        }
     }
 
     fn remove_service_worker(&self, id: &QString) {

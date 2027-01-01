@@ -12,6 +12,7 @@
 mod access;
 mod browser;
 mod containers;
+mod cookies;
 mod crash;
 mod devstats;
 mod dictation;

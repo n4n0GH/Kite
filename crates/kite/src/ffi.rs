@@ -1164,7 +1164,8 @@ pub unsafe extern "C" fn kite_cookie_event(json: *const c_char, removed: i32, in
         // SAFETY: `json` is null or a NUL-terminated string C++ keeps for the call.
         unsafe {
             let Ok(cookie) = serde_json::from_str::<serde_json::Value>(s(&json)) else { return };
-            let fx = app().runtime().browser_event("cookieChanged", &serde_json::json!({"cookie": cookie, "removed": removed != 0, "initial": initial != 0}));
+            let initial = initial != 0 || crate::cookies::is_told_already(&cookie);
+            let fx = app().runtime().browser_event("cookieChanged", &serde_json::json!({"cookie": cookie, "removed": removed != 0, "initial": initial}));
             crate::extensions::apply_effects_async(fx);
         }
     })

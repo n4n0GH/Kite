@@ -200,7 +200,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
      pub fn create_memory_report(&self, snd: GenericCallback<MemoryReportResult>) {
          self.0
              .constellation_proxy
-@@ -1309,8 +1404,9 @@
+@@ -1216,6 +1311,18 @@
+         &self.0.site_data_manager
+     }
+ 
++    /// (kweb) Makes what loads and keeps things for a container's pages, before there are any:
++    /// from then on `SiteDataManager` finds the container.
++    pub fn open_container(&self, name: &str) {
++        let Some((done, is_done)) = servo_base::generic_channel::channel() else {
++            return;
++        };
++        self.0
++            .constellation_proxy
++            .send(EmbedderToConstellationMessage::OpenContainer(name.to_owned(), done));
++        let _ = is_done.recv();
++    }
++
+     /// When an [`ActionRequest`] is received from AccessKit, forward it to the appropriate document
+     /// to fulfill the action in the request.
+     ///
+@@ -1309,8 +1416,9 @@
          event_loop_waker_clone.wake();
      };
  
@@ -212,7 +231,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
      let cross_process_paint_api = CrossProcessPaintApi::new(generic_callback);
      let paint_proxy = PaintProxy {
          sender,
-@@ -1339,6 +1435,7 @@
+@@ -1339,6 +1447,7 @@
      async_runtime: Box<dyn net_traits::AsyncRuntime>,
      public_storage_threads: StorageThreads,
      private_storage_threads: StorageThreads,
@@ -220,7 +239,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  ) {
      // Global configuration options, parsed from the command line.
      let opts = opts::get();
-@@ -1367,6 +1464,7 @@
+@@ -1367,6 +1476,7 @@
          private_resource_threads,
          public_storage_threads,
          private_storage_threads,
@@ -228,7 +247,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          time_profiler_chan,
          mem_profiler_chan,
          #[cfg(feature = "webxr")]
-@@ -1376,8 +1474,6 @@
+@@ -1376,8 +1486,6 @@
          #[cfg(feature = "webgl")]
          webgl_threads: Some(paint.webgl_threads()),
          webrender_external_image_id_manager: paint.webrender_external_image_id_manager(),
@@ -237,7 +256,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          async_runtime,
          privileged_urls,
          wake_lock_provider: Box::new(DefaultWakeLockDelegate),
-@@ -1419,33 +1515,61 @@
+@@ -1419,33 +1527,61 @@
      }
  }
  
@@ -319,7 +338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
      // Enter the sandbox if necessary.
      if opts::get().sandbox {
-@@ -1453,53 +1577,103 @@
+@@ -1453,53 +1589,103 @@
      }
  
      let _js_engine_setup = script::init();
@@ -380,14 +399,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +        }
 +        let _ = thread.join();
 +    }
- 
--            set_logger(
++
 +    StyleThreadPool::shutdown();
 +
 +    // Shut down the `FetchThread` if it had been started in the course of execution.
 +    FetchThread::exit();
 +}
-+
+ 
+-            set_logger(
 +/// (kweb) One event loop of a page process: its script thread and hang monitor.
 +#[cfg(feature = "multiprocess")]
 +fn start_event_loop(
@@ -562,6 +581,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/site_data_manager.rs b/servo/site_data_manager.rs
 --- a/servo/site_data_manager.rs
 +++ b/servo/site_data_manager.rs
+@@ -8,7 +8,7 @@
+ use cookie::Cookie;
+ use log::warn;
+ use net_traits::pub_domains::registered_domain_name;
+-use net_traits::{CookieOperationId, ResourceThreads, SiteDescriptor};
++use net_traits::{CookieListing, CookieOperationId, CookiePlace, ResourceThreads, SiteDescriptor};
+ use rustc_hash::FxHashMap;
+ use servo_url::ServoUrl;
+ use storage_traits::StorageThreads;
 @@ -95,6 +95,11 @@
  ///
  /// Note: Network layer state (such as the HTTP cache) is intentionally not
@@ -574,7 +602,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
  pub struct SiteDataManager {
      public_resource_threads: ResourceThreads,
      private_resource_threads: ResourceThreads,
-@@ -228,6 +233,98 @@
+@@ -228,6 +233,106 @@
          }
      }
  
@@ -633,19 +661,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
 +    /// else, of a container's set, or of the public jar (`None`). `false` if that container's
 +    /// set wasn't made this session (as `clear_container`).
 +    pub fn forget_cookies_of(&self, container: Option<&str>, wanted: &dyn Fn(&str) -> bool) -> bool {
-+        let threads = match container {
-+            None => self.public_resource_threads.clone(),
-+            Some(name) => match CONTAINER_SETS.lock().unwrap().get(name) {
-+                Some((resource_threads, _)) => resource_threads.clone(),
-+                None => return false,
-+            },
++        let Some(threads) = self.resource_threads_of(container) else {
++            return false;
 +        };
 +        for cookie in threads.all_cookies() {
 +            if wanted(cookie.domain.trim_start_matches('.')) {
-+                threads.forget_cookie(&cookie.domain, &cookie.path, &cookie.name);
++                threads.forget_cookie(&cookie.domain, &cookie.path, &cookie.name, None);
 +            }
 +        }
 +        true
++    }
++
++    /// (kweb) Those of a container's set, or the public ones (`None`). None if that container's
++    /// set wasn't made this session.
++    fn resource_threads_of(&self, container: Option<&str>) -> Option<ResourceThreads> {
++        match container {
++            None => Some(self.public_resource_threads.clone()),
++            Some(name) => {
++                let sets = CONTAINER_SETS.lock().unwrap();
++                sets.get(name).map(|(resource_threads, _)| resource_threads.clone())
++            },
++        }
 +    }
 +
 +    /// (kweb) Forgets all that private browsing kept: its cookies, web storage and cache
@@ -673,19 +709,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
      /// Clears all cookies from both the public and private cookie jars.
      ///
      /// An optional callback is provided for async operation.
-@@ -278,6 +375,17 @@
+@@ -278,6 +383,46 @@
          }
      }
  
-+    /// (kweb) Every cookie of the public jar (not a private window's or a container's).
-+    pub fn all_cookies(&self) -> Vec<net_traits::CookieListing> {
-+        self.public_resource_threads.all_cookies()
++    /// (kweb) Every cookie of a container's jar, or of the public one (`None`; never a private
++    /// window's). None if that container's set wasn't made this session: they are in its files.
++    pub fn all_cookies(&self, container: Option<&str>) -> Option<Vec<CookieListing>> {
++        Some(self.resource_threads_of(container)?.all_cookies())
 +    }
 +
-+    /// (kweb) Forgets one cookie of the public jar: its domain (a leading dot unless it
-+    /// is its host's only), path and name. Whether there was one.
-+    pub fn forget_cookie(&self, domain: &str, path: &str, name: &str) -> bool {
-+        self.public_resource_threads.forget_cookie(domain, path, name)
++    /// (kweb) Forgets one cookie: its domain (a leading dot unless it is its host's only), path
++    /// and name; the one of this `partition`, or, None, in all of them. Whether there was one.
++    /// (`container` as in `all_cookies`.)
++    pub fn forget_cookie(
++        &self,
++        container: Option<&str>,
++        domain: &str,
++        path: &str,
++        name: &str,
++        partition: Option<Option<String>>,
++    ) -> Option<bool> {
++        let threads = self.resource_threads_of(container)?;
++        Some(threads.forget_cookie(domain, path, name, partition))
++    }
++
++    /// (kweb) Sets a cookie as an answer of this address would, in a page of the address
++    /// itself, or of the site `partition`. What the jar then has of it: None if it ends at once,
++    /// Err if the address may not set it. (`container` as in `all_cookies`.)
++    pub fn keep_cookie(
++        &self,
++        container: Option<&str>,
++        url: Url,
++        cookie: Cookie<'static>,
++        partition: Option<String>,
++    ) -> Option<Result<Option<CookieListing>, ()>> {
++        let url: ServoUrl = url.into();
++        let mut place = CookiePlace::at_the_top(&url, CookieSource::HTTP);
++        if partition.is_some() {
++            place.partition = partition;
++        }
++        let threads = self.resource_threads_of(container)?;
++        Some(threads.keep_cookie(url, cookie, place))
 +    }
 +
      /// Returns the cookies for the domain associated with the given [`Url`].

@@ -510,11 +510,12 @@ against.
   themes are not implemented.
 * The containers (`contextualIdentities`) API works on Kite's own container tabs, in Kite's
   colours; the icons extensions choose are shown by extensions only. A tab an extension moves to
-  another window is loaded again there. The `cookies` API sees the cookies of pages QtWebEngine
-  shows, in containers too, but not those of private windows. `browsingData` keeps to one container
-  or certain sites (`cookieStoreId`, `hostnames`) for cookies, and to one container for site
-  storage, and to a time range (`since`) for history and downloads; asked to do that with anything
-  else, or to clear passwords or service workers by themselves, it refuses.
+  another window is loaded again there. The `cookies` API sees and changes the cookies of
+  both engines as if there were one, in containers too, but not those of private windows;
+  `cookies.onChanged` doesn't tell of QtWebEngine's in containers. `browsingData` keeps to one
+  container or certain sites (`cookieStoreId`, `hostnames`) for cookies, and to one container for
+  site storage, and to a time range (`since`) for history and downloads; asked to do that with
+  anything else, or to clear passwords or service workers by themselves, it refuses.
 * Extensions can't set a proxy (`proxy`), for a container or at all. Kite refuses an extension that
   asks for that permission and says why; one that requires it can be installed, with a note that its
   proxy does nothing. A proxy for all of Kite is in Settings → Privacy.
