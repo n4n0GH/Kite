@@ -46,7 +46,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 kite-bus = { path = "../kite-bus" }
 zbus.workspace = true
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-ammonia = "4.2.4"
+ammonia = "4.2.9"
 tempfile = "3"
 # Offline translation (the Translate plugin): Firefox's models, Firefox's engine in Rust.
 # Pinned: the engine is young, and a version can change what every model outputs.
