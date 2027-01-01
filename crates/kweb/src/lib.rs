@@ -34,7 +34,7 @@ pub mod pdf;
 /// A picture's bytes decoded as kweb decodes pictures in pages (PNG, JPEG, the first
 /// picture of a GIF or WebP, BMP, ICO, AVIF): (width, height, RGBA premultiplied by
 /// alpha). None for what it can't decode (SVG, say).
-pub fn decode_picture(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+fn decode_picture(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let image = pixels::load_from_memory(bytes, pixels::CorsStatus::Safe)?;
     let frame = image.frames.first()?;
     let all = image.bytes.get();
@@ -53,6 +53,7 @@ mod gpu;
 mod locating;
 pub mod page_process;
 mod page_sandbox;
+pub mod pictures;
 mod private_storage;
 pub mod push;
 /// The push service of a profile, for [`Config::push`].

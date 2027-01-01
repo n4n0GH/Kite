@@ -74,6 +74,14 @@ pub(crate) fn speech_arguments() -> Vec<OsString> {
     vec![OsString::from(mode())]
 }
 
+/// In Kite's process: what a process that opens one picture or font (`pictures`) is told of its
+/// sandbox. It can read the system's fonts, for drawings with text, and no other file.
+pub(crate) fn picture_arguments() -> Vec<OsString> {
+    static RULES: OnceLock<Vec<OsString>> = OnceLock::new();
+    let rules = RULES.get_or_init(|| servo::system_font_folders().into_iter().map(|path| said((b'r', path))).collect());
+    std::iter::once(OsString::from(mode())).chain(rules.iter().cloned()).collect()
+}
+
 /// In Kite's process: what a page process is told of its sandbox.
 pub(crate) fn arguments(number: u64) -> Vec<OsString> {
     let mode = mode();

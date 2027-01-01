@@ -35,6 +35,10 @@ pub fn be_one_if_asked(begins: fn(RawFd)) {
             be_called(c"kite-speech");
             be_speech(arguments)
         }
+        Some(first) if first == "--picture-process" => {
+            be_called(c"kite-picture");
+            crate::pictures::be_one(arguments)
+        }
         _ => return,
     }
     let mut text = || arguments.next()?.into_string().ok();
@@ -123,15 +127,21 @@ fn limit_graphics() -> u64 {
 }
 
 /// To `most` bytes, and to half of what the computer has.
-fn limit_memory(most: libc::rlim_t) -> u64 {
+pub(crate) fn limit_memory(most: libc::rlim_t) -> u64 {
     let _ = std::fs::write("/proc/self/oom_score_adj", "800");
     // SAFETY: numbers of this process; `limit` is there for the call.
     unsafe {
         let all = libc::sysconf(libc::_SC_PHYS_PAGES).max(0) as libc::rlim_t * libc::sysconf(libc::_SC_PAGESIZE).max(0) as libc::rlim_t;
-        let limit = most.min((all / 2).max(1 << 30));
-        libc::setrlimit(libc::RLIMIT_DATA, &libc::rlimit { rlim_cur: limit, rlim_max: limit });
-        limit
+        let most = most.min((all / 2).max(1 << 30));
+        limit(libc::RLIMIT_DATA, most);
+        most
     }
+}
+
+/// For good: this process may not have more of it.
+pub(crate) fn limit(what: libc::__rlimit_resource_t, most: libc::rlim_t) {
+    // SAFETY: numbers of this process; the limit is there for the call.
+    unsafe { libc::setrlimit(what, &libc::rlimit { rlim_cur: most, rlim_max: most }) };
 }
 
 /// The page processes there are, as the system calls them, and what does graphics for them
@@ -174,7 +184,7 @@ pub fn give_back_memory() {
 
 /// Ends this process at once, with nothing of what a program does at its end: there may be
 /// threads that still use what would be taken down.
-fn end(code: i32) -> ! {
+pub(crate) fn end(code: i32) -> ! {
     // SAFETY: it ends the process, whatever state it is in.
     unsafe { libc::_exit(code) }
 }

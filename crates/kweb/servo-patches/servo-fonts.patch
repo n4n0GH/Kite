@@ -3399,7 +3399,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  #[expect(unsafe_code)]
  pub mod platform; // Public because integration tests need this
  mod shapers;
-@@ -17,21 +20,27 @@
+@@ -17,21 +20,29 @@
  
  // These items are not meant to be part of the public API but are used for integration tests
  pub use font::{
@@ -3425,14 +3425,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +};
  use icu_locale_core::subtags::Language;
 -pub use platform::font_list::fallback_font_families;
-+pub use platform::font_list::{fallback_font_families, known, system_font_folders};
++pub use platform::font_list::{
++    fallback_font_families, generic_families, known, system_font_folders,
++};
  pub(crate) use shapers::*;
 -pub use system_font_service::SystemFontService;
 +pub use system_font_service::{SystemFontService, set_interface_font};
  pub use system_font_service_proxy::SystemFontServiceProxy;
  use unicode_properties::{EmojiStatus, UnicodeEmoji, emoji};
  
-@@ -93,6 +102,34 @@
+@@ -93,6 +104,34 @@
              language,
          }
      }
@@ -3983,7 +3985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      FcChar8, FcConfigGetCurrent, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute,
      FcFontMatch, FcFontSetDestroy, FcFontSetList, FcMatchPattern, FcNameParse, FcObjectSetAdd,
      FcObjectSetCreate, FcObjectSetDestroy, FcPattern, FcPatternAddString, FcPatternCreate,
-@@ -35,6 +37,34 @@
+@@ -35,6 +37,42 @@
      LowercaseFontFamilyName,
  };
  
@@ -4015,10 +4017,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +    folders.into_iter().collect()
 +}
 +
++/// (kweb) What `serif`, `sans-serif`, `cursive`, `fantasy` and `monospace` are on this system, in
++/// small letters: for who draws text without a page.
++pub fn generic_families() -> [String; 5] {
++    use GenericFontFamily::{Cursive, Fantasy, Monospace, SansSerif, Serif};
++    [Serif, SansSerif, Cursive, Fantasy, Monospace]
++        .map(|generic| default_system_generic_font_family(generic).to_string())
++}
++
  pub(crate) fn for_each_available_family<F>(mut callback: F)
  where
      F: FnMut(&str),
-@@ -78,7 +108,83 @@
+@@ -78,7 +116,83 @@
      }
  }
  
@@ -4103,7 +4113,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  where
      F: FnMut(FontTemplate),
  {
-@@ -98,7 +204,7 @@
+@@ -98,7 +212,7 @@
          };
          let ok = FcPatternAddString(
              pattern,
@@ -4112,7 +4122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              family_name_cstr.as_ptr() as *const FcChar8,
          );
          debug_assert_ne!(ok, 0);
-@@ -209,6 +315,14 @@
+@@ -209,6 +323,14 @@
          }
      }
  
@@ -4127,7 +4137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      families.push("DejaVu Serif");
      families.push("FreeSerif");
      families.push("DejaVu Sans");
-@@ -220,9 +334,152 @@
+@@ -220,9 +342,152 @@
      families
  }
  
@@ -4280,7 +4290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      let generic_string = match generic {
          GenericFontFamily::None | GenericFontFamily::Serif => c"serif",
          GenericFontFamily::SansSerif => c"sans-serif",
-@@ -230,6 +487,7 @@
+@@ -230,6 +495,7 @@
          GenericFontFamily::Cursive => c"cursive",
          GenericFontFamily::Fantasy => c"fantasy",
          GenericFontFamily::SystemUi => c"sans-serif",
@@ -4288,7 +4298,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      };
  
      let generic_name_ptr = generic_string.as_ptr();
-@@ -271,6 +529,7 @@
+@@ -271,6 +537,7 @@
          GenericFontFamily::Cursive => "Comic Sans MS",
          GenericFontFamily::Fantasy => "Impact",
          GenericFontFamily::SystemUi => "Noto Sans",

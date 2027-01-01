@@ -787,6 +787,27 @@ FocusScope {
         makeAnswerText()
         previewText = !c || !c.known || c.text === undefined || c.base64 || kind === "svg" || kind === "form" || json !== undefined ? ""
                       : shownText(laidOutText(kind, c.text))
+        askPicture(c && c.known ? c : null, kind)
+    }
+    // The preview's picture, which Kite doesn't open itself (Browser.previewImage):
+    // {data, width, height}, data "" if it is none; null while it is on its way.
+    property var picture: null
+    // (Each asking has a name that no other tools' has: theirs may be a private window's.)
+    readonly property string pictureKeys: "network " + Math.random() + " "
+    property int pictureAsked: 0
+    function askPicture(c, kind) {
+        picture = null
+        pictureAsked++
+        const address = !c ? "" : c.base64 ? "data:" + (/^image\/[\w.+-]+/i.exec(c.type) || ["image/unknown"])[0] + ";base64," + c.base64
+                      : kind === "svg" && c.text ? "data:image/svg+xml," + encodeURIComponent(c.text) : ""
+        // (Large enough for any place there is for it here.)
+        if (address !== "") Browser.previewImage(pictureKeys + pictureAsked, address, "", 2048)
+    }
+    Connections {
+        target: Browser
+        function onImagePreviewed(key, data, mime, bytes, width, height) {
+            if (key === net.pictureKeys + net.pictureAsked) net.picture = {data: data, width: width, height: height}
+        }
     }
     function childPath(path, key, inList) {
         return inList ? path + "[" + key + "]" : /^[A-Za-z_$][\w$]*$/.test(key) ? path + "." + key : path + "[" + JSON.stringify(key) + "]"
@@ -1160,10 +1181,10 @@ FocusScope {
                             anchors.margins: Kirigami.Units.largeSpacing
                             anchors.bottomMargin: pictureSays.height + Kirigami.Units.largeSpacing
                             // (Made smaller to fit, never larger than it is.)
-                            fillMode: implicitWidth > width || implicitHeight > height ? Image.PreserveAspectFit : Image.Pad
-                            source: !preview.picture ? ""
-                                    : preview.c.base64 ? "data:" + String(preview.c.type).split(";")[0] + ";base64," + preview.c.base64
-                                    : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(preview.c.text)
+                            fillMode: net.picture && (net.picture.width > width || net.picture.height > height) ? Image.PreserveAspectFit : Image.Pad
+                            source: preview.picture && net.picture ? net.picture.data : ""
+                            smooth: true
+                            mipmap: true
                             horizontalAlignment: Image.AlignHCenter
                             verticalAlignment: Image.AlignVCenter
                         }
@@ -1176,7 +1197,9 @@ FocusScope {
                             font: Kirigami.Theme.smallFont
                             opacity: 0.7
                             textFormat: Text.PlainText
-                            text: preview.picture ? (preview.c.kept < preview.c.length ? "Only its first " + net.bytes(preview.c.kept) + " were kept · " : "") + shownPicture.implicitWidth + " × " + shownPicture.implicitHeight + " · " + net.bytes(preview.c.length) + " · " + String(preview.c.type).split(";")[0] : ""
+                            text: !preview.picture || !net.picture ? ""
+                                  : (preview.c.kept < preview.c.length ? "Only its first " + net.bytes(preview.c.kept) + " were kept · " : "")
+                                    + (net.picture.data ? net.picture.width + " × " + net.picture.height : "This can't be shown as a picture") + " · " + net.bytes(preview.c.length) + " · " + String(preview.c.type).split(";")[0]
                         }
                         // JSON as a tree.
                         ColumnLayout {

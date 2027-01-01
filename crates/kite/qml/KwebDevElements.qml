@@ -550,7 +550,7 @@ FocusScope {
                     // (Kept for the session of the tools; a few dozen at most.)
                     if (Object.keys(el.previews).length > 40) el.previews = ({})
                     el.previews[address] = null
-                    Browser.previewImage(address, el.dev.page ? el.dev.page.url.toString() : "", "")
+                    Browser.previewImage(address, address, el.dev.page ? el.dev.page.url.toString() : "", 400)
                 }
             }
             if (/^data:/i.test(value)) go(value)

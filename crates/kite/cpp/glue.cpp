@@ -24,7 +24,6 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QImage>
-#include <QImageReader>
 #include <QPalette>
 #include <QGuiApplication>
 #include <QFile>
@@ -705,61 +704,27 @@ extern "C" void kite_cpp_copy_text(const char *text)
     QGuiApplication::clipboard()->setText(QString::fromUtf8(text));
 }
 
-// Copy Image for a page kweb shows: decoded pixels (premultiplied RGBA), or failing
-// those the file's bytes for Qt to read. 1 when a picture went onto the clipboard.
-extern "C" int kite_cpp_copy_image(const uchar *rgba, quint32 width, quint32 height, const uchar *bytes, size_t len)
+// Copy Image for a page kweb shows: pixels (premultiplied RGBA) onto the clipboard.
+extern "C" void kite_cpp_copy_image(const uchar *rgba, quint32 width, quint32 height)
 {
-    QImage image;
-    if (rgba && width && height)
-        image = QImage(rgba, int(width), int(height), int(width) * 4, QImage::Format_RGBA8888_Premultiplied).copy();
-    else if (bytes && len)
-        image = QImage::fromData(QByteArray::fromRawData(reinterpret_cast<const char *>(bytes), qsizetype(len)));
-    if (image.isNull()) return 0;
-    QGuiApplication::clipboard()->setImage(image);
-    return 1;
+    QGuiApplication::clipboard()->setImage(QImage(rgba, int(width), int(height), int(width) * 4, QImage::Format_RGBA8888_Premultiplied).copy());
 }
 
-// A preview of a picture for kweb's developer tools (Browser::preview_image): read from
-// its file's bytes as Qt reads them, else from decoded pixels (premultiplied RGBA); at
-// most maxSide pixels a side, as PNG. The picture's own size goes in *width and
-// *height. The PNG stays until the next call on this thread; null when there is none.
-extern "C" const uchar *kite_cpp_preview_image(const uchar *rgba, quint32 rgbaWidth, quint32 rgbaHeight, const uchar *bytes, size_t len,
-                                               int maxSide, int *width, int *height, size_t *pngLen)
+// Pixels (premultiplied RGBA) as a PNG of at most maxSide pixels a side, for what Kite's own
+// windows show of a page's pictures and fonts (Browser::preview_image). It stays until the
+// next call on this thread; null when there is none.
+extern "C" const uchar *kite_cpp_png(const uchar *rgba, quint32 width, quint32 height, int maxSide, size_t *pngLen)
 {
     thread_local QByteArray png;
     png.clear();
     *pngLen = 0;
-    QImage image;
-    if (bytes && len) {
-        QByteArray data = QByteArray::fromRawData(reinterpret_cast<const char *>(bytes), qsizetype(len));
-        QBuffer buffer(&data);
-        buffer.open(QIODevice::ReadOnly);
-        QImageReader reader(&buffer);
-        // (Its size from its header: a large picture is decoded small, not whole.)
-        const QSize size = reader.size();
-        if (size.isValid()) {
-            *width = size.width();
-            *height = size.height();
-            if (size.width() > maxSide || size.height() > maxSide)
-                reader.setScaledSize(size.scaled(maxSide, maxSide, Qt::KeepAspectRatio));
-        }
-        image = reader.read();
-        if (!size.isValid() && !image.isNull()) {
-            *width = image.width();
-            *height = image.height();
-        }
-    }
-    if (image.isNull() && rgba && rgbaWidth && rgbaHeight) {
-        image = QImage(rgba, int(rgbaWidth), int(rgbaHeight), int(rgbaWidth) * 4, QImage::Format_RGBA8888_Premultiplied).copy();
-        *width = int(rgbaWidth);
-        *height = int(rgbaHeight);
-    }
-    if (image.isNull()) return nullptr;
+    QImage image(rgba, int(width), int(height), int(width) * 4, QImage::Format_RGBA8888_Premultiplied);
     if (image.width() > maxSide || image.height() > maxSide)
         image = image.scaled(maxSide, maxSide, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     QBuffer out(&png);
     out.open(QIODevice::WriteOnly);
-    if (!image.save(&out, "PNG")) return nullptr;
+    // (Packed lightly: it is opened again at once.)
+    if (!image.save(&out, "PNG", 80)) return nullptr;
     *pngLen = size_t(png.size());
     return reinterpret_cast<const uchar *>(png.constData());
 }

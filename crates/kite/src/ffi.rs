@@ -126,18 +126,8 @@ extern "C" {
     fn kite_cpp_qwebchannel_js() -> *const c_char;
     fn kite_cpp_file_name_filters(accepted_json: *const c_char) -> *const c_char;
     fn kite_cpp_copy_text(text: *const c_char);
-    fn kite_cpp_copy_image(rgba: *const u8, width: u32, height: u32, bytes: *const u8, len: usize) -> std::ffi::c_int;
-    fn kite_cpp_preview_image(
-        rgba: *const u8,
-        rgba_width: u32,
-        rgba_height: u32,
-        bytes: *const u8,
-        len: usize,
-        max_side: std::ffi::c_int,
-        width: *mut std::ffi::c_int,
-        height: *mut std::ffi::c_int,
-        png_len: *mut usize,
-    ) -> *const u8;
+    fn kite_cpp_copy_image(rgba: *const u8, width: u32, height: u32);
+    fn kite_cpp_png(rgba: *const u8, width: u32, height: u32, max_side: std::ffi::c_int, png_len: *mut usize) -> *const u8;
     fn kite_cpp_set_color_scheme_for_new_windows(path: *const c_char);
     fn kite_cpp_set_desktop_color_scheme(path: *const c_char);
     fn kite_cpp_site_of(host: *const c_char) -> *const c_char;
@@ -323,43 +313,40 @@ pub fn set_desktop_color_scheme(path: &std::path::Path) {
     unsafe { kite_cpp_set_desktop_color_scheme(path.as_ptr()) }
 }
 
-/// A picture onto the clipboard: premultiplied RGBA of this size (Copy Image).
-pub fn copy_image_rgba(width: u32, height: u32, rgba: &[u8]) -> bool {
-    if rgba.len() != width as usize * height as usize * 4 {
+/// A picture of a page's onto the clipboard (Copy Image). On the GUI thread.
+pub fn copy_image(picture: &kweb::pictures::Drawn) -> bool {
+    if !is_whole(picture) {
         return false;
     }
     // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above;
-    // `rgba` holds `width * height * 4` bytes (checked above) through the call.
-    unsafe { kite_cpp_copy_image(rgba.as_ptr(), width, height, std::ptr::null(), 0) != 0 }
+    // `pixels` holds `width * height * 4` bytes (checked above) through the call.
+    unsafe { kite_cpp_copy_image(picture.pixels.as_ptr(), picture.width, picture.height) };
+    true
 }
 
-/// A picture onto the clipboard from its file's bytes, as Qt reads them (SVG, say).
-pub fn copy_image_bytes(bytes: &[u8]) -> bool {
-    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above;
-    // `bytes` holds `bytes.len()` bytes through the call.
-    unsafe { kite_cpp_copy_image(std::ptr::null(), 0, 0, bytes.as_ptr(), bytes.len()) != 0 }
+fn is_whole(picture: &kweb::pictures::Drawn) -> bool {
+    let side = |side: u32| i32::try_from(side).is_ok_and(|side| side > 0);
+    side(picture.width) && side(picture.height) && picture.pixels.len() == picture.width as usize * picture.height as usize * 4
 }
 
-/// A preview of a picture for kweb's developer tools: PNG of at most `max_side` pixels a
-/// side, with the picture's own width and height. From its file's bytes as Qt reads
-/// them, else from decoded pixels (premultiplied RGBA, width, height). From any thread.
-pub fn preview_image(bytes: &[u8], rgba: Option<(u32, u32, &[u8])>, max_side: i32) -> Option<(Vec<u8>, i32, i32)> {
-    let (mut width, mut height, mut png_len) = (0, 0, 0usize);
-    let (pixels, rgba_width, rgba_height) = match rgba {
-        Some((w, h, pixels)) if pixels.len() == w as usize * h as usize * 4 => (pixels.as_ptr(), w, h),
-        _ => (std::ptr::null(), 0, 0),
-    };
-    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above;
-    // `pixels` is null or holds `rgba_width * rgba_height * 4` bytes (checked above),
-    // `bytes` holds `bytes.len()`, and the three answers are this frame's locals.
-    let png = unsafe { kite_cpp_preview_image(pixels, rgba_width, rgba_height, bytes.as_ptr(), bytes.len(), max_side, &mut width, &mut height, &mut png_len) };
-    if png.is_null() || png_len == 0 {
+/// What was made of a page's picture or font (`kweb::pictures`) as the `data:` address of a PNG of at
+/// most `max_side` pixels a side, for Kite's own windows to show. From any thread.
+pub fn png_address(picture: &kweb::pictures::Drawn, max_side: i32) -> Option<String> {
+    use base64::Engine as _;
+    if !is_whole(picture) {
         return None;
     }
-    // (Copied at once: the buffer is the next call's on this thread.)
-    // SAFETY: not null, and C++'s buffer holds `png_len` bytes until its next call on this
-    // thread; copied at once.
-    Some((unsafe { std::slice::from_raw_parts(png, png_len) }.to_vec(), width, height))
+    let mut len = 0usize;
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above;
+    // `pixels` holds `width * height * 4` bytes (checked above), and `len` is this frame's.
+    let png = unsafe { kite_cpp_png(picture.pixels.as_ptr(), picture.width, picture.height, max_side, &mut len) };
+    if png.is_null() || len == 0 {
+        return None;
+    }
+    // SAFETY: not null, and C++'s buffer holds `len` bytes until its next call on this
+    // thread; read at once.
+    let png = unsafe { std::slice::from_raw_parts(png, len) };
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
 }
 
 pub fn copy_text(text: &str) {

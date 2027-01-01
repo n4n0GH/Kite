@@ -6,13 +6,15 @@
 // faces of the whole page on demand.
 //
 // A web font is shown in itself from its file as the page fetches it (from the
-// page's cache: no download of the tools' own); a system font by its family, which
-// Qt finds the same way.
+// page's cache: no download of the tools' own): a process of its own draws a few words
+// in it, as Kite opens no font of a page's in its own. A system font is shown by its
+// family, which Qt finds the same way.
 
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import org.kde.kite
 
 ColumnLayout {
     id: fonts
@@ -43,7 +45,14 @@ ColumnLayout {
         pageAsked = true
         dev.call("fonts", [0, true], r => { pageFaces = r ? r.faces : [] })
     }
-    function clear() { info = null; pageFaces = null; pageAsked = false }
+    function clear() {
+        info = null
+        pageFaces = null
+        pageAsked = false
+        // (A page that has gone answers nothing any more.)
+        fontAsked = ({})
+        samplesWaiting = ({})
+    }
 
     // A web font's file for its preview: once, then kept.
     function askFile(url) {
@@ -64,10 +73,63 @@ ColumnLayout {
             const files = Object.assign({}, fonts.fontFiles)
             files[url] = m.error ? "" : m.data
             const order = fonts.fontOrder.filter(u => u !== url).concat([url])
-            // (Not without end: the oldest go.)
-            while (order.length > 12) delete files[order.shift()]
+            // (Not without end: the oldest go, and are fetched again if need be.)
+            const asked = Object.assign({}, fonts.fontAsked)
+            while (order.length > 12) {
+                const old = order.shift()
+                delete files[old]
+                delete asked[old]
+            }
+            fonts.fontAsked = asked
             fonts.fontOrder = order
             fonts.fontFiles = files
+            const waiting = fonts.samplesWaiting[url] || []
+            delete fonts.samplesWaiting[url]
+            for (const wish of waiting) fonts.drawSample(wish)
+        }
+    }
+
+    // ---- web fonts shown in themselves ----
+    // What was drawn, by what was wished for (the font's address, and what
+    // Browser.drawFontSample is told): {data, width, height}, data "" if it is no font.
+    property var samples: ({})
+    property var sampleOrder: []
+    // (Each asking has a name that no other tools' has: theirs may be a private window's.)
+    readonly property string sampleKeys: "font " + Math.random() + " "
+    property int sampleReq: 0
+    property var samplesBegun: ({})   // what was wished for → its asking's number
+    property var samplesWaiting: ({})
+    function askSample(wish) {
+        if (wish === "" || samples[wish] !== undefined || samplesBegun[wish]) return
+        const url = JSON.parse(wish)[0]
+        if (fontFiles[url] !== undefined) { drawSample(wish); return }
+        const waiting = samplesWaiting[url] || []
+        if (waiting.indexOf(wish) < 0) samplesWaiting[url] = waiting.concat([wish])
+        askFile(url)
+    }
+    function drawSample(wish) {
+        if (samples[wish] !== undefined || samplesBegun[wish]) return
+        const [url, sample] = JSON.parse(wish)
+        if (!fontFiles[url]) { keepSample(wish, {data: "", width: 0, height: 0}); return }
+        samplesBegun[wish] = ++sampleReq
+        Browser.drawFontSample(sampleKeys + sampleReq, fontFiles[url], JSON.stringify(sample))
+    }
+    function keepSample(wish, drawn) {
+        const all = Object.assign({}, samples), order = sampleOrder.concat([wish])
+        all[wish] = drawn
+        while (order.length > 200) delete all[order.shift()]
+        sampleOrder = order
+        samples = all
+    }
+    Connections {
+        target: Browser
+        function onFontSampleDrawn(key, data, width, height) {
+            if (!key.startsWith(fonts.sampleKeys)) return
+            const req = Number(key.slice(fonts.sampleKeys.length))
+            const wish = Object.keys(fonts.samplesBegun).find(w => fonts.samplesBegun[w] === req)
+            if (wish === undefined) return
+            delete fonts.samplesBegun[wish]
+            fonts.keepSample(wish, {data: data, width: width, height: height})
         }
     }
 
@@ -297,7 +359,18 @@ ColumnLayout {
         required property var modelData
         property string sample
         readonly property bool web: modelData.source === "web"
-        readonly property string file: web ? (fonts.fontFiles[modelData.location] || "") : ""
+        readonly property int size: Math.round(Kirigami.Units.gridUnit * 1.3)
+        readonly property real ratio: Screen.devicePixelRatio
+        readonly property color ink: Kirigami.Theme.textColor
+        readonly property string wish: !web ? "" : JSON.stringify([modelData.location, {
+            texts: [sample, modelData.name || "", modelData.family || ""],
+            size: size * ratio,
+            variations: modelData.variations,
+            color: [Math.round(ink.r * 255), Math.round(ink.g * 255), Math.round(ink.b * 255)],
+            widest: Math.round(1600 * ratio)
+        }])
+        readonly property var drawn: web ? fonts.samples[wish] : undefined
+        onWishChanged: fonts.askSample(wish)
         Layout.fillWidth: true
         Layout.leftMargin: Kirigami.Units.smallSpacing
         Layout.rightMargin: Kirigami.Units.smallSpacing
@@ -305,11 +378,7 @@ ColumnLayout {
         radius: 4
         color: Qt.alpha(Kirigami.Theme.textColor, 0.04)
         border.color: Qt.alpha(Kirigami.Theme.textColor, 0.12)
-        Component.onCompleted: if (web) fonts.askFile(modelData.location)
-        FontLoader {
-            id: loader
-            source: card.file
-        }
+        Component.onCompleted: fonts.askSample(wish)
         TapHandler {
             acceptedButtons: Qt.RightButton
             onTapped: {
@@ -325,16 +394,31 @@ ColumnLayout {
             anchors.fill: parent
             anchors.margins: Kirigami.Units.smallSpacing
             spacing: 2
-            // The face drawn: the element's text, else its name.
+            // The face drawn: the element's text, else its name. (A web font's in a picture:
+            // nothing until that is there, and the desktop's font if it is none.)
+            Item {
+                visible: card.web && !(card.drawn && card.drawn.data === "")
+                Layout.fillWidth: true
+                implicitHeight: card.drawn ? Math.ceil(card.drawn.height / card.ratio) : Math.ceil(card.size * 1.25)
+                clip: true
+                Image {
+                    source: card.drawn ? card.drawn.data : ""
+                    width: card.drawn ? card.drawn.width / card.ratio : 0
+                    height: card.drawn ? card.drawn.height / card.ratio : 0
+                }
+                Accessible.role: Accessible.StaticText
+                Accessible.name: card.sample !== "" ? card.sample : (card.modelData.name || card.modelData.family)
+            }
             Text {
+                visible: !card.web || !!(card.drawn && card.drawn.data === "")
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 color: Kirigami.Theme.textColor
-                font.family: card.web && loader.status === FontLoader.Ready ? loader.font.family : card.modelData.family
+                font.family: card.modelData.family
                 font.weight: Math.max(1, Math.min(1000, card.modelData.weight))
                 font.italic: card.modelData.style !== "normal"
-                font.pixelSize: Math.round(Kirigami.Units.gridUnit * 1.3)
+                font.pixelSize: card.size
                 text: card.sample !== "" ? card.sample : (card.modelData.name || card.modelData.family)
             }
             RowLayout {

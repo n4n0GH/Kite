@@ -1053,25 +1053,36 @@ pub mod qobject {
         #[cxx_name = "devStats"]
         fn dev_stats(self: &Browser, thread: i32) -> QString;
         /// Copy Image for a page kweb shows: the picture at `url` fetched (with the page
-        /// as referrer) and decoded as kweb decodes pictures, onto the clipboard;
-        /// `pictureCopied` says how it went.
+        /// as referrer) and opened as kweb opens pictures, in a process of its own
+        /// (`kweb::pictures`), onto the clipboard; `pictureCopied` says how it went.
         #[qinvokable]
         #[cxx_name = "copyImage"]
         fn copy_image(self: &Browser, url: &QString, referrer: &QString, user_agent: &QString);
         #[qsignal]
         #[cxx_name = "pictureCopied"]
         fn picture_copied(self: Pin<&mut Browser>, url: QString, ok: bool);
-        /// For kweb's developer tools: the picture at `url` (fetched as for Copy Image,
-        /// with the page as referrer), for a preview of an address the pointer is on.
-        /// `imagePreviewed` gives a small copy of it as a `data:` address (PNG of at most
-        /// 400 pixels a side), with its type, its size in bytes and its own width and
-        /// height; the address is empty when it is no picture or could not be fetched.
+        /// For kweb's developer tools: the picture at `url` (a `data:` address, or fetched as
+        /// for Copy Image, with the page as referrer), to be shown in them.
+        /// `imagePreviewed`, with the same `key`, gives it as a `data:` address (a PNG of at
+        /// most `most` pixels a side), with its type, its size in bytes and its own width
+        /// and height; the address is empty when it is no picture or could not be fetched.
+        /// (The picture itself is opened in a process of its own: `kweb::pictures`.)
         #[qinvokable]
         #[cxx_name = "previewImage"]
-        fn preview_image(self: &Browser, url: &QString, referrer: &QString, user_agent: &QString);
+        fn preview_image(self: &Browser, key: &QString, url: &QString, referrer: &QString, most: i32);
         #[qsignal]
         #[cxx_name = "imagePreviewed"]
-        fn image_previewed(self: Pin<&mut Browser>, url: QString, data_url: QString, mime: QString, bytes: i32, width: i32, height: i32);
+        fn image_previewed(self: Pin<&mut Browser>, key: QString, data_url: QString, mime: QString, bytes: i32, width: i32, height: i32);
+        /// For kweb's developer tools: a few words in a page's font. `font` is its file as a
+        /// `data:` address, `sample` says what is to be drawn, as JSON (`kweb::pictures::Sample`).
+        /// `fontSampleDrawn`, with the same `key`, gives the picture as a `data:` address with
+        /// its width and height; the address is empty when it is no font.
+        #[qinvokable]
+        #[cxx_name = "drawFontSample"]
+        fn draw_font_sample(self: &Browser, key: &QString, font: &QString, sample: &QString);
+        #[qsignal]
+        #[cxx_name = "fontSampleDrawn"]
+        fn font_sample_drawn(self: Pin<&mut Browser>, key: QString, data_url: QString, width: i32, height: i32);
         #[qinvokable]
         #[cxx_name = "engineInfo"]
         fn engine_info(self: &Browser) -> QString;
@@ -3503,25 +3514,18 @@ impl qobject::Browser {
             // (A `data:` picture is in its address; others are fetched.)
             let bytes =
                 if url.starts_with("data:") { crate::pagesave::data_url_bytes(&url) } else { crate::pagesave::fetch_bytes(&url, &referrer, &user_agent) };
-            let decoded = bytes.as_deref().and_then(kweb::decode_picture);
+            let picture = bytes.and_then(|bytes| kweb::pictures::picture(&bytes, i32::MAX as u32));
             let _ = thread.queue(move |o| {
                 // (The clipboard is the GUI thread's.)
-                let ok = match (&decoded, &bytes) {
-                    (Some((width, height, rgba)), _) => crate::ffi::copy_image_rgba(*width, *height, rgba),
-                    (None, Some(bytes)) => crate::ffi::copy_image_bytes(bytes),
-                    (None, None) => false,
-                };
+                let ok = picture.is_some_and(|picture| crate::ffi::copy_image(&picture));
                 o.picture_copied(q(&url), ok);
             });
         });
     }
 
-    fn preview_image(&self, url: &QString, referrer: &QString, user_agent: &QString) {
-        use base64::Engine as _;
-        let (url, referrer, mut user_agent) = (url.to_string(), referrer.to_string(), user_agent.to_string());
-        if user_agent.is_empty() {
-            user_agent = kweb_user_agent_for(Some(&referrer));
-        }
+    fn preview_image(&self, key: &QString, url: &QString, referrer: &QString, most: i32) {
+        let (key, url, referrer) = (key.to_string(), url.to_string(), referrer.to_string());
+        let user_agent = kweb_user_agent_for(Some(&referrer));
         // (A preview: a picture of more than this is not shown.)
         const LIMIT: usize = 20 * 1024 * 1024;
         let thread = self.qt_thread();
@@ -3536,22 +3540,27 @@ impl qobject::Browser {
             } else {
                 crate::pagesave::fetch_picture(&url, &referrer, &user_agent, LIMIT)
             };
-            // Small, as Qt reads it, else as kweb decodes pictures (AVIF, say).
             let preview = picture.and_then(|(bytes, mime)| {
-                let small = crate::ffi::preview_image(&bytes, None, 400).or_else(|| {
-                    let (width, height, rgba) = kweb::decode_picture(&bytes)?;
-                    crate::ffi::preview_image(&[], Some((width, height, &rgba)), 400)
-                })?;
-                Some((small, mime, bytes.len() as i32))
+                let drawn = kweb::pictures::picture(&bytes, most.max(1) as u32)?;
+                let (width, height) = drawn.natural;
+                Some((crate::ffi::png_address(&drawn, most.max(1))?, mime, bytes.len() as i32, width as i32, height as i32))
             });
-            let (data_url, mime, size, width, height) = match preview {
-                Some(((png, width, height), mime, size)) => {
-                    let data = base64::engine::general_purpose::STANDARD.encode(&png);
-                    (format!("data:image/png;base64,{data}"), mime, size, width, height)
-                }
-                None => (String::new(), String::new(), 0, 0, 0),
+            let (data_url, mime, size, width, height) = preview.unwrap_or_default();
+            let _ = thread.queue(move |o| o.image_previewed(q(&key), q(&data_url), q(&mime), size, width, height));
+        });
+    }
+
+    fn draw_font_sample(&self, key: &QString, font: &QString, sample: &QString) {
+        let (key, font, sample) = (key.to_string(), font.to_string(), sample.to_string());
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let drawn = || {
+                let sample: kweb::pictures::Sample = serde_json::from_str(&sample).inspect_err(|e| log::error!("font sample: {e}")).ok()?;
+                let drawn = kweb::pictures::font_sample(&crate::pagesave::data_url_bytes(&font)?, &sample)?;
+                Some((crate::ffi::png_address(&drawn, i32::MAX)?, drawn.width as i32, drawn.height as i32))
             };
-            let _ = thread.queue(move |o| o.image_previewed(q(&url), q(&data_url), q(&mime), size, width, height));
+            let (data_url, width, height) = drawn().unwrap_or_default();
+            let _ = thread.queue(move |o| o.font_sample_drawn(q(&key), q(&data_url), width, height));
         });
     }
 
