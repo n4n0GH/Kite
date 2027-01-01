@@ -63770,7 +63770,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediasource.rs b/servo-script/dom/media/mediasource.rs
 --- a/servo-script/dom/media/mediasource.rs
 +++ b/servo-script/dom/media/mediasource.rs
-@@ -0,0 +1,499 @@
+@@ -0,0 +1,505 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -64255,10 +64255,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // browser does for a media source (and players then chose them).
 +        let type_ = type_.str();
 +        let essence = type_.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-+        matches!(
++        if !matches!(
 +            essence.as_str(),
 +            "video/mp4" | "audio/mp4" | "video/webm" | "audio/webm"
-+        ) && servo_media::player::source_type_supported(&type_)
++        ) {
++            return false;
++        }
++        // (Before the library has been started nothing is supported, and this is what players
++        // ask first: the page's first question was answered no.)
++        let _ = servo_media::ServoMedia::get();
++        servo_media::player::source_type_supported(&type_)
 +    }
 +
 +    // <https://w3c.github.io/media-source/#dom-mediasource-onsourceopen>

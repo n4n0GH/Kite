@@ -1241,7 +1241,19 @@ diff -ruN gst-mse/kweb/mse/gstmediasourcesamplemap.c changed/kweb/mse/gstmediaso
  static GstIteratorResult
  iter_next_group (SampleMapIterator * it, GValue * result)
  {
-@@ -499,29 +495,14 @@
+@@ -458,7 +454,10 @@
+ 
+   it->current_iter = next_coded_frame_group (it->current_iter, result);
+ 
+-  return GST_ITERATOR_OK;
++  /* (kweb) Frames without a key frame are no group: an empty one was given for them, at
++   * which who feeds the decoder stopped as if interrupted, and never told it of the end. */
++  return gst_value_get_media_source_coded_frame_group (result) != NULL
++      ? GST_ITERATOR_OK : GST_ITERATOR_DONE;
+ }
+ 
+ static void
+@@ -499,29 +498,14 @@
    return GST_ITERATOR (it);
  }
  
