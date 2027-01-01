@@ -1650,6 +1650,18 @@ pub fn set_site_scripts(scripts: impl Fn(&StartingDocument) -> Option<ScriptSet>
     script::set_site_scripts(Some(Arc::new(move |url, top_host, private| scripts(&StartingDocument { url, top_host, private }).map(|set| set.0))));
 }
 
+/// Who is asked, as each page starts (not a frame's document), whether the page's own scripts
+/// wait: until [`View::go_on`], or for a second and a half if that never comes. Its argument says
+/// whether the view is a private one. For what the embedder does in a page before these run, and
+/// only learns of as the page comes: the page says so itself, as a message of Kite's world
+/// ([`Event::Message`], world 1) with the level "kite-start", sent for every page with a web
+/// address or a file's. Its text is "waits" or empty; "again" for a page that was kept and is
+/// shown once more, of which no load is told. Called on a thread of the engine's that waits for
+/// the answer. Can be set at any time.
+pub fn set_pages_wait(wait: impl Fn(bool) -> bool + Send + Sync + 'static) {
+    script::set_pages_wait(Some(Arc::new(wait)));
+}
+
 fn world_scripts(scripts: Vec<UserScript>) -> Vec<script::WorldScript> {
     scripts
         .into_iter()
@@ -2182,6 +2194,14 @@ impl View {
         let document: String = document.chars().filter(|c| c.is_ascii_digit() || "(),".contains(*c)).collect();
         self.send(ViewCmd::Evaluate(id, format!("//kweb:{world}:d{document}\n{script}")));
         id
+    }
+    /// The scripts of this page (`document` as for [`Self::evaluate_in_document`]) wait no longer
+    /// ([`set_pages_wait`]): after all that was asked of it before this, and after those of
+    /// [`set_user_scripts`] for [`When::Start`] that have come since the page began, `except` the
+    /// ones with these names, a line each.
+    pub fn go_on(&self, document: &str, except: &str) {
+        let document: String = document.chars().filter(|c| c.is_ascii_digit() || "(),".contains(*c)).collect();
+        self.send(ViewCmd::Evaluate(next_id(), format!("{}{document}\n{except}", script::GO_ON)));
     }
     /// Which documents the view shows, the page's own first and those of all its frames, also of
     /// other sites'. The answer is a list as a script's would be, of `{frame, parent, document,

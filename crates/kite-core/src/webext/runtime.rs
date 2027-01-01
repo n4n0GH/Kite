@@ -96,7 +96,7 @@ struct Context {
     /// A content script of a page its tab has since left for another site's, without the
     /// page having said so (`tabUpdated`).
     left: bool,
-    /// Events of `LISTENED_EVENTS` this context has listeners for.
+    /// Events of `LISTENED_EVENTS` this context has listeners for, and `COMMITTED`.
     listens: std::collections::HashSet<String>,
 }
 
@@ -105,6 +105,29 @@ struct Context {
 /// uBlock Origin's caches), and every delivery has to cross into the view.
 const LISTENED_EVENTS: [&str; 5] =
     ["storage.onChanged", "storage.local.onChanged", "storage.sync.onChanged", "storage.session.onChanged", "storage.managed.onChanged"];
+
+/// A page is there. Contexts say that they listen for it, too, and a page that comes waits for
+/// those that do (`hears_of_pages`); it goes to all, as one may have a listener already and its
+/// word of that be still on its way.
+const COMMITTED: &str = "webNavigation.onCommitted";
+
+/// How long an extension's page may take to have heard of a page before no other waits for it,
+/// until it has.
+const HEARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A page that has come and lets its own scripts wait until the extensions' pages have heard of it.
+struct Held {
+    tab: i64,
+    /// It, as the engine names it.
+    document: Value,
+    /// Who has not heard yet.
+    by: std::collections::HashSet<String>,
+    /// The scripts an extension had registered (their names) when it began to hear of the page.
+    /// One of these that the page began without is for it still; one that the extension
+    /// registers on hearing of it is for later pages, as in Firefox.
+    had: HashMap<String, Vec<String>>,
+    since: std::time::Instant,
+}
 
 struct PendingMsg {
     reply_view: String,
@@ -232,8 +255,9 @@ pub struct Runtime {
     ports: HashMap<String, Port>,
     actions: HashMap<String, Actions>,
     page_actions: HashMap<String, Actions>,
-    /// The page a tab goes to, by its address, until it is there.
-    going: HashMap<i64, String>,
+    /// Pages that wait for extensions, by a number that these say when they have heard.
+    held: HashMap<u64, Held>,
+    next_held: u64,
     sidebars: HashMap<String, Actions>,
     menus: Vec<MenuItem>,
     alarms: HashMap<(String, String), Alarm>,
@@ -378,7 +402,8 @@ impl Runtime {
             ports: HashMap::new(),
             actions: HashMap::new(),
             page_actions: HashMap::new(),
-            going: HashMap::new(),
+            held: HashMap::new(),
+            next_held: 1,
             sidebars: HashMap::new(),
             menus: vec![],
             alarms: HashMap::new(),
@@ -951,7 +976,73 @@ impl Runtime {
         for p in port_ids {
             fx.extend(self.port_disconnect_from(&p, ctx, None));
         }
+        let waiting: Vec<u64> = self.held.iter().filter(|(_, held)| held.by.contains(ctx)).map(|(number, _)| *number).collect();
+        for number in waiting {
+            fx.extend(self.heard(number, ctx));
+        }
         fx
+    }
+
+    // ------------------------------------------------------------------
+    // Pages that wait for extensions
+    // ------------------------------------------------------------------
+
+    /// Whether a page that comes is to let its own scripts wait until extensions have heard that
+    /// it is there (`webNavigation.onCommitted`): one listens, and puts scripts into it then
+    /// that are to run first. Not for one that is still busy with a page before.
+    pub fn hears_of_pages(&self, private: bool) -> bool {
+        let busy = |ctx: &String| self.held.values().any(|held| held.by.contains(ctx) && held.since.elapsed() > HEARD_TIMEOUT);
+        self.ctxs.iter().filter(|(_, c)| c.listens.contains(COMMITTED)).any(|(ctx, c)| {
+            let hears = self.running().any(|e| e.info.id == c.ext && e.has_permission("webNavigation") && (!private || e.runs_in_private()));
+            hears && !busy(ctx)
+        })
+    }
+
+    /// This page waits until those that `told` go to have heard: each says the number it is told.
+    fn hold(&mut self, tab: i64, document: Value, told: &mut [Effect]) -> Option<Effect> {
+        let mut by = std::collections::HashSet::new();
+        for effect in told {
+            if let Effect::Deliver { ctxs, payload, .. } = effect {
+                by.extend(ctxs.iter().cloned());
+                payload["heard"] = self.next_held.into();
+            }
+        }
+        if by.is_empty() {
+            return Some(Self::go_on(tab, document, vec![]));
+        }
+        self.held.insert(self.next_held, Held { tab, document, by, had: HashMap::new(), since: std::time::Instant::now() });
+        self.next_held += 1;
+        None
+    }
+
+    /// A page of an extension's has heard of the page with this number, or is gone.
+    fn heard(&mut self, number: u64, ctx: &str) -> Option<Effect> {
+        let held = self.held.get_mut(&number)?;
+        held.by.remove(ctx);
+        if !held.by.is_empty() {
+            return None;
+        }
+        let held = self.held.remove(&number)?;
+        let news = |(ext, had): (&String, &Vec<String>)| self.dynamic_names(ext).into_iter().filter(|name| !had.contains(name)).collect::<Vec<_>>();
+        let except = held.had.iter().flat_map(news).collect();
+        Some(Self::go_on(held.tab, held.document, except))
+    }
+
+    fn dynamic_names(&self, ext: &str) -> Vec<String> {
+        self.dynamic_scripts.get(ext).into_iter().flatten().map(|script| super::scripts::dynamic_name(ext, script)).collect()
+    }
+
+    /// The page's own scripts may run. (The windows': in its turn after the scripts that the
+    /// extensions have just put into it, which go the same way. `except`: see `Held::had`.)
+    fn go_on(tab: i64, document: Value, except: Vec<String>) -> Effect {
+        Effect::Ui {
+            view: String::new(),
+            ctx: String::new(),
+            call_id: 0,
+            ext: String::new(),
+            method: "tabs.goOn".into(),
+            args: json!({"tabId": tab, "document": document, "except": except}),
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1288,11 +1379,13 @@ impl Runtime {
             }
             // Another page is there: what was set for the one before it is over.
             "pageCame" => {
+                // (`anew`: nothing was set for it yet.)
                 let id = d["tabId"].as_i64().unwrap_or(-1);
-                self.going.remove(&id);
+                let anew = d["anew"] == true;
                 let mut had = false;
                 for a in self.actions.values_mut().chain(self.page_actions.values_mut()) {
                     had |= a.leaving.remove(&id).is_some();
+                    had |= anew && a.per_tab.remove(&id).is_some();
                 }
                 if had {
                     fx.push(Effect::Changed("actions".into()));
@@ -1301,7 +1394,6 @@ impl Runtime {
             "tabRemoved" => {
                 let id = d["tabId"].as_i64().unwrap_or(-1);
                 self.tabs.remove(&id);
-                self.going.remove(&id);
                 for a in self.actions.values_mut().chain(self.page_actions.values_mut()) {
                     a.per_tab.remove(&id);
                     a.leaving.remove(&id);
@@ -1371,11 +1463,9 @@ impl Runtime {
                 let ev = d["event"].as_str().unwrap_or_default();
                 let url = d["url"].as_str().unwrap_or_default().to_owned();
                 // What was set for the tab alone (badge, title, icon …) is for the page before.
-                // (Not for a step within one, by `#…` or `history.pushState`: no other is loaded.
-                // kweb tells of a page as it is asked for and as it comes: what was set in
-                // between is that page's.)
-                let going = d["tabId"].as_i64().filter(|_| ev == "onCommitted");
-                if let Some(id) = going.filter(|id| self.going.insert(*id, url.clone()).as_ref() != Some(&url)) {
+                // (Not for a step within one, by `#…` or `history.pushState`: no other is loaded.)
+                let committed = ev == "onCommitted";
+                if let Some(id) = d["tabId"].as_i64().filter(|_| committed) {
                     for a in self.actions.values_mut().chain(self.page_actions.values_mut()) {
                         let state = a.of_tab(id);
                         if a.per_tab.remove(&id).is_some() {
@@ -1383,19 +1473,31 @@ impl Runtime {
                         }
                     }
                 }
+                // (kweb's, which is there already: an extension's scripts in the page before
+                // have not all said yet that they are gone, and what it puts into the tab now
+                // is not for that one.)
+                if let Some(scripts) = d["scripts"].as_array() {
+                    let tab = d["tabId"].as_i64();
+                    for (ctx, c) in self.ctxs.iter_mut().filter(|(_, c)| c.kind == "content" && Some(c.tab_id) == tab && c.frame_id == 0) {
+                        c.left |= !scripts.iter().any(|here| here.as_str() == Some(ctx));
+                    }
+                }
                 let mut details = d.clone();
                 if let Some(o) = details.as_object_mut() {
-                    o.remove("event");
+                    for own in ["event", "document", "waits", "scripts"] {
+                        o.remove(own);
+                    }
                     o.insert("timeStamp".into(), now_ms().into());
                     o.entry("frameId").or_insert(json!(0));
                     o.entry("parentFrameId").or_insert(json!(-1));
                     o.entry("processId").or_insert(json!(-1));
                 }
-                fx.extend(
-                    self.fire_all(&format!("webNavigation.{ev}"), |e| {
-                        (e.has_permission("webNavigation") && !url.starts_with("kite:")).then(|| json!([details]))
-                    }),
-                );
+                let mut told = self
+                    .fire_all(&format!("webNavigation.{ev}"), |e| (e.has_permission("webNavigation") && !url.starts_with("kite:")).then(|| json!([details])));
+                let goes_on =
+                    if committed && d["waits"] == true { self.hold(d["tabId"].as_i64().unwrap_or(-1), d["document"].clone(), &mut told) } else { None };
+                fx.extend(told);
+                fx.extend(goes_on);
             }
             "historyVisited" => {
                 let entry = d["entry"].clone();
@@ -2140,7 +2242,7 @@ impl Runtime {
         match (ns, name) {
             // ---------------- internal ----------------
             // A context started (true) or stopped listening to an event of
-            // LISTENED_EVENTS.
+            // LISTENED_EVENTS, or COMMITTED.
             ("_", "listen") => {
                 let ev = arg_str(args, 0).to_owned();
                 let on = arg(args, 1).as_bool().unwrap_or(false);
@@ -2154,6 +2256,19 @@ impl Runtime {
                     set.remove(&ev);
                 }
                 now!(Ok(Value::Null))
+            }
+            // A page of the extension's begins to hear that a page is there (`hold`),
+            ("_", "hears") => {
+                let names = self.dynamic_names(ext_id);
+                if let Some(held) = self.held.get_mut(&arg(args, 0).as_u64().unwrap_or(0)).filter(|held| held.by.contains(ctx)) {
+                    held.had.entry(ext_id.into()).or_insert(names);
+                }
+                now!(Ok(Value::Null))
+            }
+            // and has.
+            ("_", "heard") => {
+                let number = arg(args, 0).as_u64().unwrap_or(0);
+                Handled::With(Ok(Value::Null), self.heard(number, ctx).into_iter().collect())
             }
             ("_", "register") => {
                 let info = arg(args, 0);
@@ -5322,13 +5437,19 @@ mod tests {
         rt.call(&bg, &tok, "bg", "action.setBadgeText", json!([{"text": "8", "tabId": 2}]), 5);
         rt.browser_event("navigation", &goes);
         rt.call(&bg, &tok, "bg", "action.setBadgeText", json!([{"text": "1", "tabId": 2}]), 5);
-        rt.browser_event("navigation", &goes);
         rt.browser_event("pageCame", &json!({"tabId": 2}));
         assert_eq!(badge(&rt), "1");
-        // The same page once more, loaded anew.
+        // The same page once more, loaded anew; and one that is told of as it is there.
         rt.browser_event("navigation", &goes);
         rt.browser_event("pageCame", &json!({"tabId": 2}));
         assert_eq!(badge(&rt), "5");
+        rt.call(&bg, &tok, "bg", "action.setBadgeText", json!([{"text": "7", "tabId": 2}]), 5);
+        rt.browser_event("pageCame", &json!({"tabId": 2, "anew": true}));
+        rt.browser_event("navigation", &goes);
+        assert_eq!(badge(&rt), "5");
+        rt.call(&bg, &tok, "bg", "action.setBadgeText", json!([{"text": "6", "tabId": 2}]), 5);
+        assert_eq!(badge(&rt), "6");
+        rt.browser_event("pageCame", &json!({"tabId": 2, "anew": true}));
         // menus
         rt.call(&bg, &tok, "bg", "menus.create", json!([{"id": "a", "title": "Look up %s", "contexts": ["selection"]}]), 6);
         let m = rt.menus_json(&json!({"contexts": ["selection", "page"], "pageUrl": "https://x/", "selectionText": "kde"}));
@@ -5343,6 +5464,76 @@ mod tests {
         assert!(rt.tick().is_empty());
         // unsupported API rejects instead of hanging
         assert!(reply(&rt.call(&bg, &tok, "bg", "foo.bar", json!([]), 8)).is_err());
+    }
+
+    #[test]
+    fn a_page_waits_until_extensions_have_heard_of_it() {
+        let (_d, mut rt, _) = setup();
+        let xpi = make_xpi(&[(
+            "manifest.json",
+            r#"{"manifest_version":2,"name":"N","version":"1","browser_specific_settings":{"gecko":{"id":"n@x"}},
+               "permissions":["tabs","webNavigation","<all_urls>"],"background":{"scripts":["bg.js"]}}"#,
+        )]);
+        rt.registry.install_xpi(&xpi, "file", "").unwrap();
+        rt.on_installed("n@x", false, "", false);
+        let (bg, tok) = (page(&rt, "n@x", "bg", -1), rt.token_of("n@x").unwrap().to_owned());
+        rt.browser_event("tabCreated", &json!({"tab": {"id": 1, "windowId": 1, "url": "https://s.test/"}}));
+        let comes = json!({"event": "onCommitted", "tabId": 1, "url": "https://s.test/", "frameId": 0, "document": "(1,2)", "waits": true, "scripts": ["new"]});
+        let goes_on = |fx: &[Effect]| {
+            fx.iter().any(|e| matches!(e, Effect::Ui { method, args, .. } if method == "tabs.goOn" && args["tabId"] == 1 && args["document"] == "(1,2)"))
+        };
+        // Nobody is there to hear: no page is to wait, and one that does goes on at once.
+        assert!(!rt.hears_of_pages(false));
+        assert!(goes_on(&rt.browser_event("navigation", &comes)));
+        rt.call(&bg, &tok, "bg", "_.register", json!([{"kind": "background"}]), 1);
+        assert!(!rt.hears_of_pages(false));
+        // One does. (Not in private windows.)
+        rt.call(&bg, &tok, "bg", "_.listen", json!(["webNavigation.onCommitted", true]), 2);
+        assert!(rt.hears_of_pages(false) && !rt.hears_of_pages(true));
+        let number = |fx: &[Effect]| {
+            let payload = fx.iter().find_map(|e| if let Effect::Deliver { payload, .. } = e { Some(payload.clone()) } else { None }).unwrap();
+            assert_eq!(payload["name"], "webNavigation.onCommitted");
+            // (What is the runtime's own isn't told.)
+            assert!(["document", "waits", "scripts"].iter().all(|own| payload["args"][0].get(own).is_none()), "{payload}");
+            payload["heard"].clone()
+        };
+        let fx = rt.browser_event("navigation", &comes);
+        assert!(!goes_on(&fx));
+        let first = number(&fx);
+        // (Nobody else can say so, nor for a page that is none.)
+        assert!(!goes_on(&rt.call(&bg, &tok, "other", "_.heard", json!([first]), 3)));
+        assert!(!goes_on(&rt.call(&bg, &tok, "bg", "_.heard", json!([99]), 3)));
+        assert!(goes_on(&rt.call(&bg, &tok, "bg", "_.heard", json!([first]), 3)));
+        assert!(!goes_on(&rt.call(&bg, &tok, "bg", "_.heard", json!([first]), 3)));
+        // What an extension registers on hearing of a page is for others; what it had is for this one.
+        let script = |id: &str| json!([{"js": [{"code": "1"}], "matches": ["https://s.test/*"], "runAt": "document_start", "id": id}]);
+        let third = number(&rt.browser_event("navigation", &comes));
+        rt.call(&bg, &tok, "bg", "contentScripts.register", script("a"), 3);
+        rt.call(&bg, &tok, "bg", "_.hears", json!([third]), 3);
+        rt.call(&bg, &tok, "bg", "contentScripts.register", script("b"), 3);
+        let fx = rt.call(&bg, &tok, "bg", "_.heard", json!([third]), 3);
+        let except = fx.iter().find_map(|e| if let Effect::Ui { args, .. } = e { Some(args["except"].clone()) } else { None }).unwrap();
+        assert_eq!(except, json!(["kite:n@x:dyn:b"]));
+        // One that is busy with a page: no other waits for it until it has heard.
+        let second = number(&rt.browser_event("navigation", &comes));
+        assert!(rt.hears_of_pages(false));
+        rt.held.values_mut().for_each(|held| held.since -= HEARD_TIMEOUT);
+        assert!(!rt.hears_of_pages(false));
+        rt.call(&bg, &tok, "bg", "_.heard", json!([second]), 4);
+        assert!(rt.hears_of_pages(false));
+        // One that goes away meanwhile has heard all it will.
+        rt.browser_event("navigation", &comes);
+        assert!(goes_on(&rt.view_closed("bg")));
+        assert!(!rt.hears_of_pages(false) && rt.held.is_empty());
+        // Of the extension's scripts in the tab only those of the page that is there count.
+        let web = |document: &str| Origin { view: "tab".into(), tab_id: 1, window_id: 1, document: document.into() };
+        for ctx in ["old", "new"] {
+            rt.call(&web("https://s.test/"), &tok, ctx, "_.register", json!([{"kind": "content", "url": "https://s.test/", "frameId": 0}]), 5);
+        }
+        rt.call(&web("https://s.test/"), &tok, "old", "_.register", json!([{"kind": "content", "url": "https://s.test/", "frameId": 0}]), 6);
+        assert_eq!(rt.page_to_inject("n@x", 1).0.as_deref(), Some("old"));
+        rt.browser_event("navigation", &comes);
+        assert_eq!(rt.page_to_inject("n@x", 1).0.as_deref(), Some("new"));
     }
 
     #[test]

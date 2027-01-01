@@ -526,6 +526,8 @@ fn engine() -> &'static kweb::Engine {
             webgpu,
         });
         kweb::set_site_scripts(site_scripts);
+        // (Extensions put scripts into a page as they are told of it: KwebPage.qml, `arrives`.)
+        kweb::set_pages_wait(|private| app().runtime().hears_of_pages(private));
         // (Settings → Privacy → Certificate Exceptions, as QtWebEngine's pages have them.)
         kweb::set_certificate_exceptions(Box::new(|host, fingerprint| {
             let now = kite_core::util::now_ms() / 1000;
@@ -2012,6 +2014,16 @@ pub unsafe extern "C" fn kweb_view_evaluate_in_document(h: *mut KwebHandle, scri
         // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `script` and `document`
         // are null or NUL-terminated strings C++ keeps for the call.
         unsafe { (*h).view.evaluate_in_document(world, text(&document), text(&script)) }
+    })
+}
+
+/// The scripts of this page wait no longer (see [`kweb::View::go_on`]).
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_go_on(h: *mut KwebHandle, document: *const c_char, except: *const c_char) {
+    crate::ffi::guard("kweb_view_go_on", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `document` and `except` are
+        // null or NUL-terminated strings C++ keeps for the call.
+        unsafe { (*h).view.go_on(text(&document), text(&except)) }
     })
 }
 

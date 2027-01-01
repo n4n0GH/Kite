@@ -16,12 +16,16 @@ function __kiteMakeAPI(cfg, transport) {
     let payload;
     try { payload = clone(args.map((a) => (a === undefined ? null : a))); }
     catch (e) { return Promise.reject(new Error('Argument is not serializable: ' + e.message)); }
-    return transport.call(method, payload).then((v) => {
+    const answer = transport.call(method, payload).then((v) => {
       if (v && typeof v === 'object' && '__kiteError' in v) throw new Error(v.__kiteError);
       // (Nothing to say; but that there is no such cookie is said with null.)
       return v === null && method !== 'cookies.get' ? undefined : v;
     });
+    if (putFirst && /^(tabs|scripting)\.(executeScript|insertCSS)$/.test(method) && payload.some((d) => d && (d.runAt === 'document_start' || d.injectImmediately))) putFirst.push(answer);
+    return answer;
   };
+  // What listeners put into a page that waits for them (`heard`, below), to run before its own scripts.
+  let putFirst = null;
 
   // ---- events -----------------------------------------------------------
   const registry = new Map();
@@ -51,10 +55,11 @@ function __kiteMakeAPI(cfg, transport) {
   const ev = (name, hooks) => new KiteEvent(name, hooks);
   // Events the runtime only sends to contexts that listen for them (large
   // payloads): tell it when the first listener comes and the last one goes.
-  const listened = (name) => ev(name, {
+  const tellsOfListeners = (name) => ({
     add: (cb, extra, n) => { if (n === 1) call('_.listen', name, true).catch(() => {}); },
     remove: (cb, n) => { if (n === 0) call('_.listen', name, false).catch(() => {}); },
   });
+  const listened = (name) => ev(name, tellsOfListeners(name));
 
   // ---- messaging --------------------------------------------------------
   const ports = new Map();
@@ -160,9 +165,11 @@ function __kiteMakeAPI(cfg, transport) {
   // Questions being answered. While there is one, the page's own calls go over the same
   // connection: Kite's UI thread, which takes them otherwise, may be the one that waits for
   // the answer (blocking.rs). True if `m` ([method, arguments' JSON, id]) went that way.
+  // (So does the word that there is a listener: the page that it is for may begin as soon as
+  // this page's next answer is there, which comes over this connection.)
   let questions = 0;
   function callWhileAsked(ctx, m) {
-    if (!questions || !blockingSocket || blockingSocket.readyState !== 1) return false;
+    if (!(questions || m[0] === '_.listen') || !blockingSocket || blockingSocket.readyState !== 1) return false;
     blockingSocket.send('{"call":{"ctx":' + JSON.stringify(ctx) + ',"method":' + JSON.stringify(m[0]) + ',"args":' + m[1] + ',"callId":' + m[2] + '}}');
     return true;
   }
@@ -372,7 +379,7 @@ function __kiteMakeAPI(cfg, transport) {
       },
       webNavigation: {
         ...stub('webNavigation', ['getFrame', 'getAllFrames']),
-        ...events('webNavigation', ['onBeforeNavigate', 'onCommitted', 'onDOMContentLoaded', 'onCompleted', 'onErrorOccurred', 'onCreatedNavigationTarget', 'onReferenceFragmentUpdated', 'onTabReplaced', 'onHistoryStateUpdated'], Object.fromEntries(['onBeforeNavigate', 'onCommitted', 'onDOMContentLoaded', 'onCompleted', 'onErrorOccurred', 'onReferenceFragmentUpdated', 'onHistoryStateUpdated'].map((n) => [n, { filter: navFilter }]))),
+        ...events('webNavigation', ['onBeforeNavigate', 'onCommitted', 'onDOMContentLoaded', 'onCompleted', 'onErrorOccurred', 'onCreatedNavigationTarget', 'onReferenceFragmentUpdated', 'onTabReplaced', 'onHistoryStateUpdated'], Object.fromEntries(['onBeforeNavigate', 'onCommitted', 'onDOMContentLoaded', 'onCompleted', 'onErrorOccurred', 'onReferenceFragmentUpdated', 'onHistoryStateUpdated'].map((n) => [n, { filter: navFilter, ...(n === 'onCommitted' ? tellsOfListeners('webNavigation.onCommitted') : {}) }]))),
       },
       declarativeNetRequest: { ...stub('declarativeNetRequest', ['updateDynamicRules', 'getDynamicRules', 'updateSessionRules', 'getSessionRules', 'updateEnabledRulesets', 'getEnabledRulesets', 'isRegexSupported', 'getAvailableStaticRuleCount', 'setExtensionActionOptions', 'getMatchedRules', 'testMatchOutcome']), MAX_NUMBER_OF_DYNAMIC_RULES: 30000, MAX_NUMBER_OF_SESSION_RULES: 5000, GUARANTEED_MINIMUM_STATIC_RULES: 30000, MAX_NUMBER_OF_REGEX_RULES: 1000, onRuleMatchedDebug: ev('declarativeNetRequest.onRuleMatchedDebug') },
       history: { ...stub('history', ['search', 'getVisits', 'addUrl', 'deleteUrl', 'deleteRange', 'deleteAll']), ...events('history', ['onVisited', 'onVisitRemoved', 'onTitleChanged']) },
@@ -421,7 +428,14 @@ function __kiteMakeAPI(cfg, transport) {
     switch (p.type) {
       case 'event': {
         const e = registry.get(p.name);
+        if (p.heard === undefined) { if (e) e._fire(p.args || []); break; }
+        // A page lets its own scripts wait until this was heard: also until what the listeners
+        // put into it to run first has run.
+        call('_.hears', p.heard).catch(() => {});
+        const put = putFirst = [];
         if (e) e._fire(p.args || []);
+        putFirst = null;
+        Promise.allSettled(put).then(() => call('_.heard', p.heard)).catch(() => {});
         break;
       }
       case 'message': return handleMessage(runtime.onMessage, p);

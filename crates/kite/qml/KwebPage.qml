@@ -844,34 +844,93 @@ KwebView {
         wt.window.setTabProperty(wt.tabId, "icon", s)
         if (/^(https?|data):/.test(s)) wt.sendUpdate({favIconUrl: s})
     }
-    // Extensions hear of a navigation when the page is asked for, as for QtWebEngine's
-    // pages: what one has ready for the site (uBlock Origin's scriptlets) is then there
-    // before the page's first script. Again as the page comes: a script that one puts into it
-    // on `onCommitted` still went to the page before, the first time. (`navigatingUrl` is
-    // empty by then, and with it `_toldNavigation`.)
-    property string _toldNavigation: ""
-    function tellNavigation(u) {
-        if (u === _toldNavigation) return
-        _toldNavigation = u
-        wt.pageCommitted(u)
+    // ---- what extensions hear of where the tab goes ----
+    // As from Firefox: that it goes somewhere as soon as it does (`navigatingUrl`; what one has
+    // ready for the site, as uBlock Origin has, is then there before the page's first script);
+    // and once, when it is there, that it is, or that it won't come (called off, a download,
+    // another asked for instead). What an extension puts into the page then goes into that one,
+    // and runs before the page's own scripts: these wait for it (runtime.rs, `hold`). So the
+    // page has to be there itself, which it says (`kite-start`), and its address with it, which
+    // comes another way: either may be first.
+    property string _goesTo: ""
+    property string _comes: ""
+    property bool _comesFailed: false
+    property var _begun: null
+    // (The page that is there, until it has loaded.)
+    property string _loads: ""
+    function goesTo(u) {
+        if (u === _goesTo) return
+        goesNowhere()
+        _goesTo = u
+        wt.pageAsked(u)
     }
-    onNavigatingUrlChanged: if (wt && navigatingUrl.toString() !== "") tellNavigation(navigatingUrl.toString()); else _toldNavigation = ""
+    function goesNowhere() {
+        const u = _goesTo
+        _goesTo = ""
+        if (u !== "") wt.navEvent("onErrorOccurred", {url: u, error: "NS_BINDING_ABORTED"})
+    }
+    // (Empty as well when the page has come: `onLoadStarted` follows at once.)
+    onNavigatingUrlChanged: {
+        if (!wt) return
+        if (navigatingUrl.toString() !== "") goesTo(navigatingUrl.toString())
+        else Qt.callLater(() => { if (page && wt && navigatingUrl.toString() === "") goesNowhere() })
+    }
+    // The page that comes is there, if all is known of it. (`now`: it has loaded, and says
+    // nothing of itself: no HTML.)
+    function arrives(now) {
+        if (_comes === "") return
+        const u = _comes, plain = a => a.split("#")[0]
+        const begun = _begun && plain(_begun.url) === plain(u) ? _begun : null
+        if (!begun && !now && /^(https?|file|kite):/i.test(u)) return
+        _comes = ""; _begun = null
+        wt.pageCame(true)
+        // (The engine's page for one that failed is no page of the site's: `onLoadFailed`.)
+        if (_comesFailed || wt.window.indexOfTab(wt.tabId) < 0) { if (begun && begun.waits) page.goOn(begun.document); return }
+        _loads = u
+        wt.pageCommitted(u, begun ? {document: begun.document, waits: begun.waits, scripts: scriptsIn(begun.document)} : {})
+    }
+    function scriptsIn(document) { return Object.keys(_extWorlds).filter(ctx => _extWorlds[ctx].document === document) }
+    // A page that was kept is shown again: no load is told of.
+    function shownAgain(u, document) {
+        _goesTo = ""; _comes = ""; _begun = null; _loads = ""
+        wt.pageAsked(u)
+        wt.sendUpdate({status: "loading"})
+        wt.pageCame(true)
+        wt.pageCommitted(u, {document: document, waits: false, scripts: scriptsIn(document)})
+        wt.navEvent("onDOMContentLoaded", {url: u})
+        wt.navEvent("onCompleted", {url: u})
+        wt.sendUpdate({status: "complete"})
+        Browser.recordVisit(u, title, wt.window.privateMode)
+    }
     onLoadStarted: u => {
         scrolled = {x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0, left: 0, top: 0, boxWidth: 0, boxHeight: 0}
         barWidth = "auto"; barColor = null
         boxScrolled = null
-        tellNavigation(u.toString())
-        _toldNavigation = ""
+        // (The one before had not loaded to its end.)
+        if (_loads !== "") wt.navEvent("onErrorOccurred", {url: _loads, error: "NS_BINDING_ABORTED"})
+        _loads = ""
+        // (Not of the empty page that a new view starts with, on its way to an address.)
+        if (navigatingUrl.toString() === "") {
+            // (Asked for without a server: a file, an empty page.)
+            if (_goesTo === "") goesTo(u.toString())
+            _goesTo = ""
+            _comes = u.toString()
+            _comesFailed = comesFailed()
+        }
         wt.pageStarted(u.toString())
         wt.widevineFor = null
         if (wt.certError && wt.certError.kweb) wt.certError = null
         wt.certPassedOver = /^https:/i.test(u.toString()) && Browser.kwebCertificatePassedOver(Browser.hostOf(u.toString()))
         wt.window.setTabProperty(wt.tabId, "icon", Browser.cachedFavicon(u.toString()))
-        wt.pageCame()
         wt.sendUpdate({status: "loading", url: u.toString()})
+        arrives(false)
     }
     // (`failed`: what is there is the engine's page for a load that failed, `onLoadFailed`.)
-    onLoadFinished: (u, failed) => { if (!failed) wt.pageFinished(u.toString(), title) }
+    onLoadFinished: (u, failed) => {
+        arrives(true)
+        _loads = ""
+        if (!failed) wt.pageFinished(u.toString(), title)
+    }
     onLinkHovered: hoveredUrl => wt.hoveredLink = hoveredUrl.toString()
     // (An address for another program: asked about, as for QtWebEngine's tabs; unless a site
     // was allowed to open links of its kind, mailto: say, which goes to that site.)
@@ -1039,6 +1098,14 @@ KwebView {
     onWorldMessage: (world, top, url, level, text, document) => {
         // The developer tools' script (world 2), which the tools hear themselves (KwebDevTools.qml).
         if (world === 2) return
+        // The page begins, or is shown again (servo-script `worlds.rs`, STARTS).
+        if (level === "kite-start") {
+            if (world !== 1 || !top) return
+            if (text === "again") { shownAgain(url, document); return }
+            _begun = {document: document, url: url, waits: text === "waits"}
+            arrives(false)
+            return
+        }
         // Where the page is scrolled to (js/kweb_scroll.js).
         if (level === "kite-scroll") {
             if (world !== 1 || !top) return

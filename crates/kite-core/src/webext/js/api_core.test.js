@@ -158,6 +158,38 @@ test('event filters', () => {
   assert.deepStrictEqual(nav, ['https://apps.kde.org/']);
 });
 
+test('Kite hears when a page that waits has been heard of', async () => {
+  const { api, calls } = make();
+  const told = (heard) => api.dispatch({ type: 'event', name: 'webNavigation.onCommitted', args: [{ tabId: 1, url: 'https://kde.org/' }], heard });
+  const names = () => calls.map(([m]) => m);
+  let ran = null;
+  const listener = (d) => {
+    api.browser.tabs.executeScript(d.tabId, { code: '1', runAt: 'document_start' }).then(() => { ran = names().includes('_.heard'); });
+    api.browser.tabs.executeScript(d.tabId, { code: '2' });
+  };
+  api.browser.webNavigation.onCommitted.addListener(listener, { url: [{ hostSuffix: 'kde.org' }] });
+  assert.deepStrictEqual(calls, [['_.listen', ['webNavigation.onCommitted', true]]]);
+  told(7);
+  await new Promise((done) => setTimeout(done, 0));
+  // (What is to run first has run by then.)
+  assert.deepStrictEqual(names().slice(1), ['_.hears', 'tabs.executeScript', 'tabs.executeScript', '_.heard']);
+  assert.deepStrictEqual(calls.at(-1), ['_.heard', [7]]);
+  assert.strictEqual(ran, false);
+  // Nobody waits: nothing to say. And a listener that fails has heard all the same.
+  told(undefined);
+  await new Promise((done) => setTimeout(done, 0));
+  assert.strictEqual(names().filter((m) => m === '_.heard').length, 1);
+  api.browser.webNavigation.onCommitted.removeListener(listener);
+  assert.deepStrictEqual(calls.at(-1), ['_.listen', ['webNavigation.onCommitted', false]]);
+  const error = console.error;
+  console.error = () => {};
+  api.browser.webNavigation.onCommitted.addListener(() => { throw new Error('broken'); });
+  told(8);
+  console.error = error;
+  await new Promise((done) => setTimeout(done, 0));
+  assert.deepStrictEqual(calls.at(-1), ['_.heard', [8]]);
+});
+
 test('blocking webRequest listeners answer over the hub socket', async () => {
   const sockets = [];
   globalThis.WebSocket = class { constructor(url) { this.url = url; this.sent = []; sockets.push(this); } send(m) { this.sent.push(JSON.parse(m)); } close() {} };

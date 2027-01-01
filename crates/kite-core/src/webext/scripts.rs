@@ -232,6 +232,12 @@ fn dynamic_entry(ext: &Extension, v: &Value) -> (ContentScript, Vec<String>, Vec
     )
 }
 
+/// What a script registered at runtime is called, as long as it is there. (One line.)
+pub fn dynamic_name(ext: &str, script: &Value) -> String {
+    let id: String = script["id"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
+    format!("kite:{ext}:dyn:{id}")
+}
+
 /// All user scripts for one enabled extension.
 /// (`in_private`: those for private windows.)
 pub fn content_scripts(ext: &Extension, token: &str, world: u32, dynamic: &[Value], in_private: bool) -> Vec<UserScript> {
@@ -248,9 +254,9 @@ pub fn content_scripts(ext: &Extension, token: &str, world: u32, dynamic: &[Valu
             (format!("kite:{}:{i}", ext.info.id), cs.clone(), js, css)
         })
         .collect();
-    for (i, d) in dynamic.iter().enumerate() {
+    for d in dynamic {
         let (cs, js, css) = dynamic_entry(ext, d);
-        entries.push((format!("kite:{}:dyn{i}", ext.info.id), cs, js, css));
+        entries.push((dynamic_name(&ext.info.id, d), cs, js, css));
     }
     for (name, cs, js, css) in entries {
         if cs.matches.is_empty() {

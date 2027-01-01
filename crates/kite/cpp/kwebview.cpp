@@ -90,6 +90,7 @@ void kweb_view_zoom(KwebHandle *view, float zoom);
 void kweb_view_watch_network(KwebHandle *view, int on);
 KiteBuf kweb_view_net_content(KwebHandle *view, uint64_t id);
 quint64 kweb_view_evaluate(KwebHandle *view, const char *script, quint32 world, int frames);
+void kweb_view_go_on(KwebHandle *view, const char *document, const char *except);
 quint64 kweb_view_evaluate_in_document(KwebHandle *view, const char *script, quint32 world, const char *document);
 quint64 kweb_view_list_frames(KwebHandle *view);
 quint64 kweb_view_fill_fields(KwebHandle *view, const char *document, const char *fields);
@@ -657,6 +658,7 @@ void KwebView::loadState(const QString &state)
     // (Its address never came: it is the one that is shown.)
     const bool waited = m_startWaits;
     m_startWaits = false;
+    if (state != QLatin1String("started")) m_sentTo = QUrl();
     if (waited && state != QLatin1String("started")) loadState(QStringLiteral("started"));
     const bool started = state == QLatin1String("started");
     const bool showing = state == QLatin1String("showing");
@@ -693,8 +695,14 @@ void KwebView::loadState(const QString &state)
             m_failedUrl.clear();
             if (failed) Q_EMIT loadFailed(url, m_failedCertificate, reason, m_failedWaited, m_failedFingerprint, m_failedOverridable);
         }
-    } else if (loading() != wasLoading) {
-        Q_EMIT loadingChanged();
+    } else {
+        if (loading() != wasLoading) Q_EMIT loadingChanged();
+        // (Another page, which came before the one before had loaded to its end.)
+        if (started) {
+            m_icon = QUrl();
+            setAutoplayBlocked(false);
+            Q_EMIT loadStarted(m_url);
+        }
     }
 }
 
@@ -760,7 +768,10 @@ void KwebView::load(const QUrl &url)
 {
     const bool asks = m_crashPage || asksServer(url, m_url);
     m_wanted = asks ? url : QUrl();
-    if (asksServer(url, m_crashPage ? QUrl() : m_url)) setNavigating(url);
+    const bool served = asksServer(url, m_crashPage ? QUrl() : m_url);
+    if (served) setNavigating(url);
+    const bool another = url.adjusted(QUrl::RemoveFragment) != m_url.adjusted(QUrl::RemoveFragment);
+    m_sentTo = !served && another ? url : QUrl();
     // (The engine takes nothing before its page for the crashed one is there: afterCrash.)
     if (m_crashComes) return;
     m_crashPage = false;
@@ -1132,6 +1143,11 @@ void KwebView::runInDocument(const QString &code, int world, const QString &docu
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
 
+void KwebView::goOn(const QString &document, const QStringList &except)
+{
+    if (m_view) kweb_view_go_on(m_view, document.toUtf8().constData(), except.join(QLatin1Char('\n')).toUtf8().constData());
+}
+
 void KwebView::listFrames(const QJSValue &callback)
 {
     if (!m_view) { noAnswer(callback); return; }
@@ -1275,8 +1291,9 @@ void KwebView::pump()
             m_shownAPage = true;
             if (url != m_url) { m_url = url; Q_EMIT urlChanged(); }
             // (The empty page a new view starts with is not the one on its way.)
-            if (!isEmptyPage(url) || url == m_navigatingUrl) {
+            if (!isEmptyPage(url) || url == m_navigatingUrl || url == m_sentTo) {
                 m_addressComes = false;
+                m_sentTo = QUrl();
                 if (m_startWaits) loadState(QStringLiteral("started"));
             }
         } else if (t == QLatin1String("title")) {
@@ -1298,7 +1315,7 @@ void KwebView::pump()
             // (Told by the page's own thread, and its address by another: a start may come first,
             // while `m_url` is still the page's before.)
             const QString state = e.value(QLatin1String("state")).toString();
-            if (state == QLatin1String("started") && m_addressComes && !m_crashPage) m_startWaits = true;
+            if (state == QLatin1String("started") && (m_addressComes || !m_sentTo.isEmpty()) && !m_crashPage) m_startWaits = true;
             else loadState(state);
         } else if (t == QLatin1String("hover")) {
             Q_EMIT linkHovered(QUrl(e.value(QLatin1String("url")).toString()));

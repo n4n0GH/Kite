@@ -1518,6 +1518,8 @@ QtObject {
             })
             return undefined
         }
+        // (The extensions have heard of this page: runtime.rs, `go_on`.)
+        case "tabs.goOn": for (const w of windows) { const t = w.tabById(a.tabId); if (t && t.shownByKweb) t.view.goOn(a.document, a.except) } return null
         case "tabs.frames": {
             const t = tabOrThrow(a.tabId)
             t.extFrames(a.ownWorld, list => {

@@ -746,6 +746,8 @@ Item {
         if (!still()) return
         v.runJavaScript("location.href", 1, href => {
             if (href !== u || !still()) return
+            // (A page that kweb had kept, and told of as such: KwebPage.qml, shownAgain.)
+            if (shownByKweb && u === _lastCommitted) return
             navEvent(u.split("#")[0] === _lastCommitted.split("#")[0] ? "onReferenceFragmentUpdated" : "onHistoryStateUpdated", {transitionType: "link", transitionQualifiers: []})
             _lastCommitted = u
             Browser.recordVisit(u, v.title, window.privateMode)
@@ -753,14 +755,16 @@ Item {
     }
 
     // ---- a page's coming, as either engine tells of it (the view below, KwebPage.qml) ----
-    // Extensions hear that the tab goes to a page.
-    function pageCommitted(u) {
-        navEvent("onBeforeNavigate", {url: u, parentFrameId: -1})
-        navEvent("onCommitted", {url: u, transitionType: "link", transitionQualifiers: []})
+    // Extensions hear that the tab goes to a page,
+    function pageAsked(u) { navEvent("onBeforeNavigate", {url: u, parentFrameId: -1}) }
+    // and that this one is there. (`more`: what kweb says of it, for the extensions' runtime.)
+    function pageCommitted(u, more) {
+        navEvent("onCommitted", Object.assign({url: u, transitionType: "link", transitionQualifiers: []}, more || {}))
         _lastCommitted = u
     }
     // It is there, in place of the one before. (Not so for a link to a download.)
-    function pageCame() { if (window.indexOfTab(tabId) >= 0) Extensions.browserEvent("pageCame", JSON.stringify({tabId: tabId})) }
+    // (`anew`: and extensions haven't been told of it yet.)
+    function pageCame(anew) { if (window.indexOfTab(tabId) >= 0) Extensions.browserEvent("pageCame", JSON.stringify({tabId: tabId, anew: !!anew})) }
     // It begins to load: what belonged to the page before is over.
     function pageStarted(u) {
         loadsStarted++
@@ -1539,6 +1543,7 @@ Item {
                         wt.loginFrames = ({})
                         wt._knownFrames = ({})
                         wt.logins = []
+                        wt.pageAsked(u)
                         wt.pageCommitted(u)
                         // (An address asked for is the view's at once. A link's once its page comes.)
                         if (url.toString() === u) wt.pageCame()

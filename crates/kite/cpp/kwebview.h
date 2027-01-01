@@ -201,6 +201,10 @@ public:
     Q_INVOKABLE void pointerHeld();
     Q_INVOKABLE void pointerFree(const QString &why = QString());
     Q_INVOKABLE void pointerMoved(double dx, double dy);
+    // The scripts of this page, which said that they wait, do so no longer (kweb::View::go_on).
+    Q_INVOKABLE void goOn(const QString &document, const QStringList &except = {});
+    // Whether the page whose load has just started is the engine's, for one that failed.
+    Q_INVOKABLE bool comesFailed() const { return !m_failedUrl.isEmpty() && QUrl(m_failedUrl) == m_url; }
     // In one document, the page's own or a frame's, as worldMessage named it.
     Q_INVOKABLE void runInDocument(const QString &code, int world, const QString &document, const QJSValue &callback = QJSValue());
     // The documents shown, the page's own first: [{frame, parent, document, url}] (kweb::View::list_frames).
@@ -464,6 +468,9 @@ private:
     // is told once the address is there.
     bool m_addressComes = false;
     bool m_startWaits = false;
+    // An address no server is asked for (a file, an empty page) that the view was sent to, until
+    // it is the one shown.
+    QUrl m_sentTo;
     void loadState(const QString &state);
     int m_progress = 0;
     bool m_canGoBack = false;
