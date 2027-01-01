@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::future::poll_fn;
-use std::io::{self, IoSlice};
+use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -88,16 +88,20 @@ fn broken(what: &str) -> io::Error {
 
 impl Inner {
     async fn read(&self, buffer: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
-        let received = poll_fn(|cx| self.ready.poll_io(cx, Interest::Readable, || zocket::recvmsg(&*self.stream, buffer))).await?;
-        // (Files that didn't fit are lost, and with them what the message meant.)
-        if received.control_truncated {
-            return Err(broken("more files than can be taken"));
-        }
-        Ok((received.len, received.fds))
+        let mut receive = || {
+            let received = zocket::Socket::new(&*self.stream).recv(buffer)?;
+            // (Files that didn't fit are lost, and with them what the message meant.)
+            if received.is_control_truncated() {
+                return Err(broken("more files than can be taken"));
+            }
+            Ok((received.bytes().len(), received.into_fds()))
+        };
+        poll_fn(|cx| self.ready.poll_io(cx, Interest::Readable, &mut receive)).await
     }
 
     async fn write(&self, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<usize> {
-        poll_fn(|cx| self.ready.poll_io(cx, Interest::Writable, || zocket::sendmsg(&*self.stream, &[IoSlice::new(bytes)], fds))).await
+        let message = zocket::Message::new(bytes).with_fds(fds);
+        poll_fn(|cx| self.ready.poll_io(cx, Interest::Writable, || zocket::Socket::new(&*self.stream).send(&message))).await
     }
 
     /// Reads the answer to a line, and keeps it for zbus.
@@ -368,13 +372,14 @@ mod tests {
             theirs.write_all(answer.data()).unwrap();
             // A call with a file, answered with its number and one of the proxy's own.
             let mut buffer = [0; 1024];
-            let received = zocket::recvmsg(&theirs, &mut buffer).unwrap();
-            assert_eq!(received.fds.len(), 1);
-            let mut fds = received.fds;
-            let call = Message::from_parts(buffer[..received.len].to_vec(), &mut fds).unwrap();
+            let received = zocket::Socket::new(&theirs).recv(&mut buffer).unwrap();
+            let bytes = received.bytes().to_vec();
+            let mut fds = received.into_fds();
+            assert_eq!(fds.len(), 1);
+            let call = Message::from_parts(bytes, &mut fds).unwrap();
             let file = std::fs::File::open("/dev/null").unwrap();
             let answer = Message::method_return(&call.header()).sender(":1.8").build(&zbus::Fd::from(file.as_fd())).unwrap();
-            zocket::sendmsg(&theirs, &[IoSlice::new(answer.data())], &[file.as_fd()]).unwrap();
+            zocket::Socket::new(&theirs).send(&zocket::Message::new(answer.data()).with_fds(&[file.as_fd()])).unwrap();
         });
         zbus::block_on(async {
             let connection = Builder::socket(Socket::over(ours).unwrap()).build().await.unwrap();

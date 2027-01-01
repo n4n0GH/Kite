@@ -14,5 +14,5 @@ log = "0.4"
 zbus.workspace = true
 # The runtime zbus runs on, and what it reads and writes sockets with: for the handshake in steps
 # (steps.rs) and waiting no longer than so long. The versions zbus itself asks for: to go up with it.
-zocket = "0.2"
+zocket = "0.3"
 zruntime = { version = "0.3", default-features = false, features = ["helper"] }

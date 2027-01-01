@@ -19,7 +19,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 anyhow = "1"
 url = "2"
 # (Its own runtime, which crates/kite-bus says more of; no Tokio.)
-zbus = { version = "6.10", default-features = false, features = ["default-rt", "proxy", "service"] }
+zbus = { version = "6.12", default-features = false, features = ["default-rt", "proxy", "service"] }
 
 # Optimise dependencies in dev builds: the network interceptor runs the
 # adblock engine (regex-heavy) on the UI thread for every request, and
